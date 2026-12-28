@@ -72,9 +72,32 @@ MAT_GREY2 = "/Game/LevelPrototyping/Materials/MI_PrototypeGrid_Gray_02.MI_Protot
 # import_ruined_buildings.py). Optional: when an asset is missing the row
 # falls back to the greybox cube.
 BUILDING_DIR = "/Game/RuinedCity/Buildings"
+PROPS_DIR = "/Game/RuinedCity/Props"
 BUILDING_MESHES = (
     "Skyscraper", "Office", "Apartment", "Warehouse", "Shops", "Collapsed",
+    "Townhouse", "Hotel",
 )
+# Imported prop static meshes (Car / Bus / Tree / Rubble; optional).
+PROP_MESHES = ("Car", "Bus", "Tree", "Rubble")
+
+# Procedural surface material instances (build_ruined_city_materials.py).
+SURF_INST_DIR = "/Game/RuinedCity/Surfaces/Instances"
+TINT_INST_DIR = "/Game/RuinedCity/Buildings/Tints"
+
+# Per-actor building tint palette (subtle; multiplied onto the Tripo albedo).
+BUILDING_TINT_PALETTE = (
+    (1.04, 0.90, 0.80),   # warm brick
+    (0.86, 1.02, 1.02),   # teal
+    (1.06, 1.00, 0.82),   # mustard
+    (0.88, 0.94, 1.06),   # faded blue
+    (1.04, 1.02, 0.98),   # white-gray
+)
+
+
+def surf_path(name, kind):
+    """Asset path of a generated surface instance (kind: Ground | Wall)."""
+    inst = "MI_RC_Surf_%s_%s" % (str(name).capitalize(), kind)
+    return "%s/%s.%s" % (SURF_INST_DIR, inst, inst)
 
 # NOTE: LevelPrototyping SM_Cube/SM_Plane are 1 m (100 uu) with centered pivot;
 # scales below assume that. If the pack ever changes, adjust METERS_TO_SCALE.
@@ -89,14 +112,22 @@ CPP_CLASSES = {
     "horde": "/Script/MyProject.RCHordeMarker",
 }
 
-# Art Option A (direction/art-direction.md): overcast flare-punctuated photoreal.
+# Art: warm late-afternoon sun over a ruined city (golden light, warm haze).
+# NOTE: with SkyAtmosphere + fog + SkyLight actually spawning, the light has
+# to be physically modest (directional ~6 lux, sky ~1.0, point fires ~600
+# candela-scale) and exposure is clamped by the post-process (EV 0 = 1.0).
 ART = {
-    "dir_color": (255, 236, 217),   # #ffecd9, intensity ~1.0
-    "dir_intensity": 1.0,
-    "dir_rotation": (-55.0, -35.0, 0.0),  # low overcast sun, soft shadows
-    "fog_color": (25, 33, 44),      # #19212c FogExp2 0.0135 in reference
-    "fog_density": 0.0045,          # height-fog equivalent readability
-    "exposure_bias": 0.0,           # EV 9-10 via auto exposure limits below
+    "dir_color": (255, 208, 162),   # warm late-afternoon sun
+    "dir_intensity": 6.0,           # lux (UE default sun is 10 lux -> modest)
+    "dir_rotation": (-28.0, -42.0, 0.0),  # low sun, long soft shadows
+    "sky_intensity": 0.8,
+    "fog_color": (198, 176, 152),   # warm afternoon haze (desaturated)
+    "fog_density": 0.0040,
+    "exposure_bias": 0.0,
+    "exp_min_brightness": 0.85,     # narrow auto-exposure window
+    "exp_max_brightness": 1.15,
+    "fire_color": (255, 138, 52),   # warm fire-light point lights
+    "fire_intensity": 600.0,        # candela-ish, shadowless
     "cover_ring": (59, 130, 246),   # 0x3b82f6
     "gas": (249, 115, 22),          # 0xf97316
     "electric": (56, 189, 248),     # 0x38bdf8
@@ -230,6 +261,104 @@ def load_asset(path):
     except Exception as exc:
         warn("load_asset %s failed: %s" % (path, exc))
         return None
+
+
+def surf(meshes, key, fallback=None):
+    """Surface instance by '<texture>_<ground|wall>' key (or fallback)."""
+    mats = getattr(meshes, "surfaces", None) or {}
+    m = mats.get(key)
+    return m if m is not None else fallback
+
+
+def wall_surface_key(kind, wid, district):
+    """Pick a wall surface instance key from a Walls.csv row."""
+    k = str(kind or "").strip().lower()
+    w = str(wid or "").upper()
+    if k in ("boxcar", "barrier", "pillar", "cylinder", "tank"):
+        return "rust_wall"
+    if k in ("ruin", "rubble", "chamfer"):
+        return "concrete_gray_wall"
+    if k == "blastdoor":
+        return "rust_wall"
+    if k in ("perimeter", "fence", "bunker", "overhead"):
+        return "concrete_warm_wall" if w.startswith(("GATE", "START")) \
+            else "concrete_gray_wall"
+    if w.startswith("STADIUM_RING"):
+        return "concrete_gray_wall"
+    if w.startswith("SUB_"):
+        return "concrete_teal_wall"
+    if k == "building":
+        # only reached for cube-fallback buildings
+        return "brick_wall"
+    d = str(district or "").strip().upper()
+    if d.startswith("E") or d.startswith("F"):
+        return "brick_wall"
+    return "concrete_warm_wall" if (d in ("C1", "C4", "B4", "A4")) \
+        else "concrete_gray_wall"
+
+
+def make_building_tint_instance(meshes, mesh_name, tint_index):
+    """Create/caches MI_RC_Tint_<Mesh>_<i> from the per-mesh Tripo instance.
+
+    The imported MI_RC_<Mesh> (import_ruined_buildings.py) has a BaseColorTex
+    and a Tint vector parameter (parent M_RC_TripoPBR). Cloning it per palette
+    colour and overriding 'Tint' gives each building actor its own hue without
+    touching the shared asset.
+    """
+    key = (mesh_name, tint_index)
+    cache = getattr(meshes, "tint_cache", {})
+    if key in cache:
+        return cache[key]
+    src_path = "%s/%s/MI_RC_%s.MI_RC_%s" % (
+        BUILDING_DIR, mesh_name, mesh_name, mesh_name)
+    src = load_asset(src_path)
+    if src is None:
+        # No per-mesh Tripo instance (import not re-run yet): the building
+        # keeps whatever the mesh already uses.
+        cache[key] = None
+        meshes.tint_cache = cache
+        return None
+    palette = BUILDING_TINT_PALETTE
+    tint = palette[tint_index % len(palette)]
+    inst_name = "MI_RC_Tint_%s_%d" % (mesh_name, tint_index)
+    inst_path = "%s/%s.%s" % (TINT_INST_DIR, inst_name, inst_name)
+    try:
+        unreal.EditorAssetLibrary.make_directory(TINT_INST_DIR)
+        if unreal.EditorAssetLibrary.does_asset_exist(inst_path):
+            mi = load_asset(inst_path)
+        else:
+            tools = unreal.AssetToolsHelpers.get_asset_tools()
+            mi = tools.create_asset(
+                inst_name, TINT_INST_DIR, unreal.MaterialInstanceConstant,
+                unreal.MaterialInstanceConstantFactoryNew())
+            if mi is not None:
+                unreal.MaterialEditingLibrary.set_material_instance_parent(
+                    mi, src)
+        if mi is None:
+            cache[key] = None
+            return None
+        mel = unreal.MaterialEditingLibrary
+        try:
+            mel.set_material_instance_vector_parameter_value(
+                mi, "Tint", unreal.LinearColor(tint[0], tint[1], tint[2], 1.0))
+        except Exception as exc:
+            warn("tint param %s failed: %s" % (inst_name, exc))
+        try:
+            mel.update_material_instance(mi)
+        except Exception:
+            pass
+        try:
+            unreal.EditorAssetLibrary.save_asset(inst_path.split(".")[0])
+        except Exception:
+            pass
+    except Exception as exc:
+        warn("tint instance %s failed: %s" % (inst_name, exc))
+        cache[key] = None
+        meshes.tint_cache = cache
+        return None
+    cache[key] = mi
+    meshes.tint_cache = cache
+    return mi
 
 
 # ----------------------------------------------------------------------------
@@ -412,6 +541,41 @@ class Meshes(object):
         self.ground_mat = load_asset(MAT_GROUND)
         self.grey_mat = load_asset(MAT_GREY)
         self.grey2_mat = load_asset(MAT_GREY2)
+        # Procedural surface instances; any that are missing fall back to the
+        # prototype grid material (logged once).
+        self.surfaces = {}
+        for sname, kind in (
+                ("asphalt", "Ground"), ("dirt", "Ground"), ("grass", "Ground"),
+                ("paving", "Ground"), ("water", "Ground"),
+                ("brick", "Wall"), ("rust", "Wall"),
+                ("concrete_gray", "Wall"), ("concrete_warm", "Wall"),
+                ("concrete_teal", "Wall")):
+            mat = load_asset(surf_path(sname, kind))
+            if mat is not None:
+                self.surfaces["%s_%s" % (sname, kind.lower())] = mat
+        if self.surfaces:
+            log("surface materials loaded: %d" % len(self.surfaces))
+        else:
+            warn("no RC surface materials found under %s; run "
+                 "Content/Python/build_ruined_city_materials.py" % SURF_INST_DIR)
+        # Building tint instances cloned from the imported per-mesh
+        # MaterialInstanceConstant (see make_building_tint_instance).
+        self.tint_cache = {}
+        self.props = {}
+        for name in PROP_MESHES:
+            mesh = load_asset("%s/SM_RC_%s.SM_RC_%s" % (PROPS_DIR, name, name))
+            if mesh is None:
+                continue
+            info = building_bounds(mesh)
+            if info is None:
+                continue
+            info["mesh"] = mesh
+            self.props[name] = info
+        if self.props:
+            log("prop meshes available: %s" % ", ".join(sorted(self.props)))
+        else:
+            warn("no imported prop meshes found under %s; decoration will "
+                 "use prototype shapes" % PROPS_DIR)
         self.buildings = {}
         for name in BUILDING_MESHES:
             mesh = load_asset("%s/SM_RC_%s.SM_RC_%s" % (
@@ -473,24 +637,24 @@ def choose_building_mesh(meshes, wid, district, height_m):
     dist = str(district or "").strip().upper()
     jitter = _hash01(wid)
     if dist in ("C1", "B1", "B2", "C2", "D1"):
-        prefs = ["Skyscraper", "Office", "Shops", "Collapsed"]
+        prefs = ["Skyscraper", "Office", "Shops", "Hotel", "Collapsed"]
     elif dist in ("E1", "E2", "F1", "F2"):
-        prefs = ["Warehouse", "Shops", "Collapsed"]
+        prefs = ["Warehouse", "Shops", "Collapsed", "Hotel"]
     elif dist in ("E3", "F3", "E4", "F4", "D3", "D4"):
-        prefs = ["Apartment", "Shops", "Collapsed"]
+        prefs = ["Apartment", "Townhouse", "Shops", "Hotel", "Collapsed"]
     elif dist in ("A1", "A2", "A3", "A4", "B3", "B4", "C3", "C4", "D2"):
-        prefs = ["Shops", "Apartment", "Collapsed", "Office"]
+        prefs = ["Shops", "Apartment", "Townhouse", "Collapsed", "Office"]
     elif dist.startswith("SKY"):
-        prefs = ["Skyscraper", "Office", "Apartment"]
+        prefs = ["Skyscraper", "Office", "Apartment", "Hotel"]
     else:
-        prefs = ["Skyscraper", "Office", "Apartment", "Warehouse", "Shops",
-                 "Collapsed"]
+        prefs = ["Skyscraper", "Office", "Apartment", "Townhouse", "Hotel",
+                 "Warehouse", "Shops", "Collapsed"]
     if height_m >= 22.0:
-        prefs = ["Skyscraper"] + prefs
+        prefs = ["Skyscraper", "Office", "Hotel"] + prefs
     elif height_m <= 7.5:
-        prefs = ["Warehouse", "Shops", "Collapsed"] + prefs
+        prefs = ["Warehouse", "Shops", "Townhouse", "Collapsed"] + prefs
         if dist in ("E3", "F3", "E4", "F4"):
-            prefs = ["Apartment"] + prefs
+            prefs = ["Apartment", "Townhouse"] + prefs
     # Rotate the preference list by the stable hash for variety, except when
     # the height strongly prefers one mesh (then keep it first).
     if 7.5 < height_m < 22.0:
@@ -510,7 +674,7 @@ def yaw_rotate(yaw_deg, vx, vy):
 
 
 def spawn_building_mesh(actor_sub, label, center_loc, size_m, yaw_deg, info,
-                        subfolder="Buildings"):
+                        subfolder="Buildings", material=None):
     """Spawn one imported building mesh filling an exact footprint + height.
 
     center_loc: unreal.Vector of the target box centre (UE cm).
@@ -553,6 +717,21 @@ def spawn_building_mesh(actor_sub, label, center_loc, size_m, yaw_deg, info,
         pass
     comp = actor.static_mesh_component
     comp.set_static_mesh(info["mesh"])
+    if material is not None:
+        # Per-actor tint instance overrides every slot of the imported mesh.
+        n_slots = 1
+        try:
+            n_slots = max(1, len(info["mesh"].get_editor_property(
+                "static_materials")))
+        except Exception:
+            n_slots = 1
+        for slot in range(n_slots):
+            try:
+                comp.set_material(slot, material)
+            except Exception as exc:
+                if slot == 0:
+                    warn("material override failed on %s: %s" % (label, exc))
+                break
     try:
         actor.set_actor_scale3d(unreal.Vector(scale[0], scale[1], scale[2]))
     except Exception:
@@ -602,11 +781,12 @@ def build_ground(actor_sub, meshes):
                         label="RC_Ground")
     comp = actor.static_mesh_component
     comp.set_static_mesh(meshes.plane)
-    if meshes.ground_mat is not None:
+    gm = surf(meshes, "dirt_ground", meshes.ground_mat)
+    if gm is not None:
         try:
-            comp.set_material(0, meshes.ground_mat)
-        except Exception:
-            pass
+            comp.set_material(0, gm)
+        except Exception as exc:
+            warn("ground material assign failed: %s" % exc)
     # Plane geometry spans 1 m; scale to full 240 x 360 m + margin apron.
     try:
         actor.set_actor_scale3d(unreal.Vector(
@@ -627,9 +807,10 @@ def build_roads(actor_sub, meshes, roads):
         sz = f_float(r, "size_z_m", 8.0)
         name = f(r, "name", f(r, "id", "road_%d" % i))
         loc = three_to_ue(x, z, 5.0)  # thin slab just above ground
+        mat = surf(meshes, "asphalt_ground", meshes.grey2_mat)
         spawn_box(actor_sub, meshes, "RC_Road_%s" % name, loc,
                   (sx, sz, 0.1), f_float(r, "rot_deg", 0.0),
-                  mesh=meshes.cube, mat=meshes.grey2_mat, subfolder="Roads")
+                  mesh=meshes.cube, mat=mat, subfolder="Roads")
         count += 1
     log("roads: %d" % count)
     return count
@@ -657,8 +838,13 @@ def build_walls(actor_sub, meshes, walls):
             name = choose_building_mesh(meshes, wid, district, h)
             info = getattr(meshes, "buildings", {}).get(name) if name else None
             if info is not None:
+                tint_idx = int(_hash01(wid + "|tint") *
+                               len(BUILDING_TINT_PALETTE))
+                tint_mat = make_building_tint_instance(meshes, name,
+                                                       tint_idx)
                 spawn_building_mesh(actor_sub, "RC_Building_%s" % wid,
-                                    loc, (sx, sz, h), yaw, info)
+                                    loc, (sx, sz, h), yaw, info,
+                                    material=tint_mat)
                 used[name] = used.get(name, 0) + 1
                 n_mesh += 1
                 count += 1
@@ -673,7 +859,16 @@ def build_walls(actor_sub, meshes, walls):
             mesh = meshes.cylinder or meshes.cube
         elif kind in ("chamfer", "ruin", "rubble"):
             mesh = meshes.chamfer or meshes.cube
-        mat = meshes.grey_mat if (count % 2 == 0) else meshes.grey2_mat
+        # --- surface material by id / kind -------------------------------
+        fallback = meshes.grey_mat if (count % 2 == 0) else meshes.grey2_mat
+        if wid.upper() == "STADIUM_FLOOR":
+            mat = surf(meshes, "paving_ground", fallback)
+        elif wid.upper() == "RIVER_BED":
+            mat = surf(meshes, "water_ground", fallback)
+        elif wid.upper() == "START_PAD":
+            mat = surf(meshes, "asphalt_ground", fallback)
+        else:
+            mat = surf(meshes, wall_surface_key(kind, wid, district), fallback)
         spawn_box(actor_sub, meshes, "RC_Wall_%s" % wid, loc,
                   (sx, sz, h), yaw, mesh=mesh, mat=mat,
                   subfolder="Walls")
@@ -761,7 +956,8 @@ def spawn_marker(actor_sub, meshes, cpp_key, fallback_kind, label, loc,
     warn("class %s not compiled yet; placeholder StaticMeshActor for %s"
          % (cls_path, label))
     actor = spawn_box(actor_sub, meshes, label + "_PLACEHOLDER", loc, size_m,
-                      yaw_deg, mesh=meshes.cylinder, mat=meshes.grey2_mat,
+                      yaw_deg, mesh=meshes.cylinder,
+                      mat=surf(meshes, "paving_ground", meshes.grey2_mat),
                       subfolder=subfolder)
     try:
         actor.tags.append("RC_MISSING_" + cls_path.rsplit(".", 1)[-1])
@@ -874,38 +1070,108 @@ def build_sector_labels(actor_sub, districts):
 
 
 def build_atmosphere(actor_sub):
-    """Overcast art Option A: directional + sky + fog + Lumen post process."""
+    """Warm late-afternoon sun + sky + warm haze fog + Lumen post process."""
     center = city_center_ue()
 
-    # DirectionalLight: #ffecd9 @ 1.0, overcast angle, VSM-friendly.
+    # DirectionalLight: warm late-afternoon sun, low elevation, soft shadows.
     sun = spawn_actor(actor_sub, unreal.DirectionalLight,
                       unreal.Vector(center.x, center.y, 5000.0),
-                      unreal.Rotator(*ART["dir_rotation"]), "RC_Sun_Overcast")
+                      unreal.Rotator(*ART["dir_rotation"]), "RC_Sun_Afternoon")
     try:
-        lc = sun.light_component
-        lc.set_intensity(ART["dir_intensity"])
+        lc = None
+        for getter in (lambda: sun.light_component,
+                       lambda: sun.get_component_by_class(
+                           unreal.DirectionalLightComponent)):
+            try:
+                lc = getter()
+            except Exception:
+                lc = None
+            if lc is not None:
+                break
+        if lc is None:
+            raise RuntimeError("no light component")
+        lc.set_intensity(ART["dir_intensity"])   # lux, scene-native units
         lc.set_light_color(to_color01(ART["dir_color"]))
+        # Warmth without blowing out the scene.
+        for prop, val in (("light_source_angle", 2.2),
+                          ("cast_shadows", True),
+                          ("dynamic_shadow_distance_movable_light", 20000.0)):
+            try:
+                lc.set_editor_property(prop, val)
+            except Exception:
+                pass
     except Exception as exc:
         warn("sun tuning failed: %s" % exc)
 
-    # SkyAtmosphere.
-    try:
-        spawn_actor(actor_sub, unreal.SkyAtmosphereActor,
-                    unreal.Vector(center.x, center.y, 0.0),
-                    label="RC_Sky")
-    except Exception as exc:
-        warn("SkyAtmosphere spawn failed: %s" % exc)
+    # SkyAtmosphere: the Python class is unreal.SkyAtmosphere.
+    for cls_name in ("SkyAtmosphere", "SkyAtmosphereActor"):
+        cls = getattr(unreal, cls_name, None)
+        if cls is None:
+            continue
+        try:
+            spawn_actor(actor_sub, cls, unreal.Vector(center.x, center.y, 0.0),
+                        label="RC_Sky")
+            break
+        except Exception as exc:
+            warn("SkyAtmosphere spawn via %s failed: %s" % (cls_name, exc))
 
-    # ExponentialHeightFog tinted to reference #19212c.
+    # SkyLight: real-time capture so the sky actually lights the city (warm
+    # ambient bounce instead of black shadows).
+    try:
+        sky_light = spawn_actor(actor_sub, unreal.SkyLight,
+                                unreal.Vector(center.x, center.y, 3000.0),
+                                label="RC_SkyLight")
+        sc = None
+        for getter in (lambda: sky_light.get_component_by_class(
+                unreal.SkyLightComponent),
+                lambda: sky_light.light_component):
+            try:
+                sc = getter()
+            except Exception:
+                sc = None
+            if sc is not None:
+                break
+        if sc is not None:
+            for prop, val in (("real_time_capture", True),
+                              ("intensity", ART["sky_intensity"]),
+                              ("source_type",
+                               unreal.SkyLightSourceType.SLS_CAPTURED_SCENE)):
+                try:
+                    sc.set_editor_property(prop, val)
+                except Exception:
+                    pass
+            try:
+                sc.set_intensity(ART["sky_intensity"])
+            except Exception:
+                pass
+    except Exception as exc:
+        warn("skylight spawn failed: %s" % exc)
+
+    # ExponentialHeightFog: the component is exposed as 'component' in 5.9
+    # (there is no .fog_component python attribute).
     try:
         fog = spawn_actor(actor_sub, unreal.ExponentialHeightFog,
                           unreal.Vector(center.x, center.y, 0.0),
-                          label="RC_Fog_Overcast")
-        fc = fog.fog_component
-        try:
-            fc.set_editor_property("fog_density", ART["fog_density"])
-        except Exception:
-            pass
+                          label="RC_Fog_Haze")
+        fc = None
+        for getter in (lambda: fog.get_editor_property("component"),
+                       lambda: fog.get_component_by_class(
+                           unreal.ExponentialHeightFogComponent)):
+            try:
+                fc = getter()
+            except Exception:
+                fc = None
+            if fc is not None:
+                break
+        if fc is None:
+            raise RuntimeError("fog component not found")
+        for prop, val in (("fog_density", ART["fog_density"]),
+                          ("fog_height_falloff", 0.08),
+                          ("start_distance", 600.0)):
+            try:
+                fc.set_editor_property(prop, val)
+            except Exception:
+                pass
         for prop in ("fog_inscattering_color", "fog_color"):
             try:
                 fc.set_editor_property(prop, to_color01(ART["fog_color"]))
@@ -930,10 +1196,20 @@ def build_atmosphere(actor_sub):
         except Exception as exc:
             warn("postprocess settings read failed: %s" % exc)
         if settings is not None:
+            # Clamp auto exposure to a narrow window (0.85..1.15) and set the
+            # matching override_ flags so the project default does not win.
             for prop, val in (
                 ("auto_exposure_bias", ART["exposure_bias"]),
-                ("auto_exposure_min_brightness", 0.35),   # ~EV 10
-                ("auto_exposure_max_brightness", 1.4),    # ~EV 9
+                ("auto_exposure_min_brightness",
+                 ART["exp_min_brightness"]),
+                ("auto_exposure_max_brightness",
+                 ART["exp_max_brightness"]),
+                ("override_auto_exposure_bias", True),
+                ("override_auto_exposure_min_brightness", True),
+                ("override_auto_exposure_max_brightness", True),
+                ("auto_exposure_method",
+                 unreal.AutoExposureMethod.AEM_HISTOGRAM),
+                ("override_auto_exposure_method", True),
                 ("global_illumination_method",
                  unreal.DynamicGlobalIlluminationMethod.LUMEN),
                 ("reflection_method",
@@ -941,13 +1217,484 @@ def build_atmosphere(actor_sub):
             ):
                 try:
                     settings.set_editor_property(prop, val)
-                except Exception:
-                    pass  # property shape varies; Lumen stays project default
+                except Exception as exc:
+                    warn("postprocess %s not set: %s" % (prop, exc))
+            try:
+                ppv.set_editor_property("settings", settings)
+            except Exception:
+                pass
+        # Unbound + highest priority so it applies everywhere in the city.
+        for prop, val in (("unbound", True), ("priority", 100.0)):
+            try:
+                ppv.set_editor_property(prop, val)
+            except Exception:
+                pass
     except Exception as exc:
         warn("postprocess spawn failed: %s" % exc)
 
-    log("atmosphere: sun %.2f + sky + fog + postprocess (Option A)" %
-        ART["dir_intensity"])
+    log("atmosphere: warm late-afternoon sun %.2f + sky + warm haze fog + "
+        "postprocess" % ART["dir_intensity"])
+
+
+# ----------------------------------------------------------------------------
+# Deterministic decoration (trees, grass, wrecks, rubble, fire lights)
+# ----------------------------------------------------------------------------
+
+class Rng(object):
+    """Tiny deterministic LCG so rebuilds produce identical decoration."""
+
+    def __init__(self, seed):
+        self.s = (int(seed) * 2654435761) & 0xFFFFFFFF or 1
+
+    def next(self):
+        self.s = (self.s * 1664525 + 1013904223) & 0xFFFFFFFF
+        return self.s / float(0x100000000)
+
+    def uniform(self, a, b):
+        return a + (b - a) * self.next()
+
+    def choice(self, seq):
+        return seq[int(self.next() * len(seq)) % len(seq)]
+
+
+def _road_geometry(roads):
+    """Normalised road rows -> centerline segments in layout metres."""
+    segs = []
+    for i, r in enumerate(roads):
+        rid = str(f(r, "id", "road_%d" % i))
+        length = f_float(r, "size_x_m", 8.0)
+        width = f_float(r, "size_z_m", 8.0)
+        rot_raw = f(r, "rot_deg", "")
+        if str(rot_raw).strip() == "" and \
+                str(f(r, "axis", "H")).strip().upper() == "V":
+            length, width = width, length
+            dx, dz = 0.0, 1.0
+            rot = 0.0
+        else:
+            rot = f_float(r, "rot_deg", 0.0)
+            a = math.radians(-rot)   # direction angle from east toward south
+            dx, dz = math.cos(a), math.sin(a)
+        segs.append({
+            "id": rid, "cx": f_float(r, "x_m", CITY_W_M / 2.0),
+            "cz": f_float(r, "z_m", CITY_H_M / 2.0), "dx": dx, "dz": dz,
+            "length": max(length, 1.0), "width": max(width, 1.0),
+            "rot": rot, "main": rid.upper().startswith("MAIN_"),
+        })
+    return segs
+
+
+def _dist_point_segment(px, pz, seg):
+    """Distance from a layout point to a road centerline segment."""
+    vx, vz = px - seg["cx"], pz - seg["cz"]
+    t = vx * seg["dx"] + vz * seg["dz"]
+    half = seg["length"] / 2.0
+    if t < -half:
+        t = -half
+    elif t > half:
+        t = half
+    qx = seg["cx"] + seg["dx"] * t
+    qz = seg["cz"] + seg["dz"] * t
+    return math.hypot(px - qx, pz - qz)
+
+
+class KeepOut(object):
+    """Everything decoration must stay away from (layout metres)."""
+
+    def __init__(self, layout):
+        self.roads = _road_geometry(layout.get("roads", []))
+        self.objectives = [(f_float(o, "x_m"), f_float(o, "z_m"))
+                           for o in layout.get("objectives", [])]
+        self.spawns = [(f_float(s, "x_m"), f_float(s, "z_m"))
+                       for s in layout.get("spawns", [])]
+        self.covers = [(f_float(c, "x_m"), f_float(c, "z_m"),
+                        f_float(c, "radius_m", 3.0))
+                       for c in layout.get("covers", [])]
+        self.traps = [(f_float(t, "x_m"), f_float(t, "z_m"),
+                       f_float(t, "radius_m", 3.0))
+                      for t in layout.get("traps", [])]
+        self.blocks = []
+        for w in layout.get("walls", []):
+            self.blocks.append((f_float(w, "x_m"), f_float(w, "z_m"),
+                                f_float(w, "size_x_m", 4.0) / 2.0,
+                                f_float(w, "size_z_m", 4.0) / 2.0,
+                                f_float(w, "rot_deg", 0.0),
+                                f_float(w, "height_m", 3.0)))
+
+    def _in_block(self, px, pz, margin):
+        for (bx, bz, hx, hz, rot, h) in self.blocks:
+            if h <= 0.4:
+                continue
+            vx, vz = px - bx, pz - bz
+            if rot:
+                a = math.radians(-rot)
+                ca, sa = math.cos(a), math.sin(a)
+                vx, vz = vx * ca + vz * sa, -vx * sa + vz * ca
+            if abs(vx) < hx + margin and abs(vz) < hz + margin:
+                return True
+        return False
+
+    def free(self, px, pz, radius, ignore_road=None):
+        """True when a decorative object of `radius` may sit at px,pz."""
+        if not (4.0 <= px <= CITY_W_M - 4.0 and 4.0 <= pz <= CITY_H_M - 4.0):
+            return False
+        for seg in self.roads:
+            if ignore_road is not None and seg["id"] == ignore_road:
+                continue
+            # MAIN_*: keep the full 8 m lane plus 1.5 m edge clearance.
+            if seg["main"]:
+                clear = seg["width"] / 2.0 + 1.5 + radius
+            else:
+                clear = 1.2 + radius
+            if _dist_point_segment(px, pz, seg) < clear:
+                return False
+        for (ox, oz) in self.objectives:
+            if math.hypot(px - ox, pz - oz) < 3.2 + radius:
+                return False
+        for (sx, sz) in self.spawns:
+            if math.hypot(px - sx, pz - sz) < 3.5 + radius:
+                return False
+        for (cx, cz, cr) in self.covers:
+            if math.hypot(px - cx, pz - cz) < cr + radius + 0.5:
+                return False
+        for (tx, tz, tr) in self.traps:
+            if math.hypot(px - tx, pz - tz) < tr + radius + 0.5:
+                return False
+        if self._in_block(px, pz, radius + 0.3):
+            return False
+        return True
+
+
+def spawn_prop(actor_sub, meshes, label, x_m, z_m, yaw_deg, target_m,
+               which, fallback_mesh, fallback_mat, subfolder="Decor"):
+    """Spawn one imported prop (uniformly scaled) or a prototype fallback.
+
+    yaw_deg follows the spawn_box / layout convention (long axis of a box
+    whose local X extent is the "length"), and is corrected for the imported
+    mesh's own long axis (UE X vs UE Y) so wrecks lie along their road.
+    """
+    info = (getattr(meshes, "props", {}) or {}).get(which)
+    if info is not None:
+        size = info["size"]
+        origin = info["origin"]
+        biggest = max(size[0], size[1], size[2], 1.0)
+        s = (float(target_m) * 100.0) / biggest
+        yaw = float(yaw_deg)
+        # spawn_box maps the "length" onto UE Y before yaw; a mesh whose long
+        # axis is UE X needs an extra +90 deg to line up the same way.
+        if size[0] > size[1]:
+            yaw += 90.0
+        # Drop the mesh so its lowest point sits on the ground (z = 0 cm).
+        z_off = (size[2] / 2.0 - origin[2]) * s
+        loc = three_to_ue(x_m, z_m, z_off)
+        try:
+            actor = spawn_actor(actor_sub, unreal.StaticMeshActor, loc,
+                                unreal.Rotator(0.0, yaw, 0.0), label)
+            actor.set_folder_path("%s/%s" % (GEN_FOLDER, subfolder))
+            comp = actor.static_mesh_component
+            comp.set_static_mesh(info["mesh"])
+            actor.set_actor_scale3d(unreal.Vector(s, s, s))
+            comp.set_mobility(unreal.ComponentMobility.STATIC)
+            return actor, True
+        except Exception as exc:
+            warn("prop %s spawn failed (%s); using fallback" % (which, exc))
+    # Prototype fallback keeps the scene populated even without the FBX set.
+    h = float(target_m)
+    actor = spawn_box(actor_sub, meshes, label, three_to_ue(x_m, z_m,
+                                                            h * 50.0),
+                      (h * 0.8, h * 0.8, h), yaw_deg,
+                      mesh=fallback_mesh, mat=fallback_mat,
+                      subfolder=subfolder)
+    return actor, False
+
+
+def spawn_fire_light(actor_sub, x_m, z_m, z_cm=140.0):
+    """Warm, shadowless point light standing in for a burning wreck."""
+    loc = three_to_ue(x_m, z_m, z_cm)
+    actor = spawn_actor(actor_sub, unreal.PointLight, loc,
+                        unreal.Rotator(0.0, 0.0, 0.0), "RC_Fire")
+    try:
+        actor.set_folder_path("%s/Fires" % GEN_FOLDER)
+    except Exception:
+        pass
+    comp = None
+    for getter in (lambda: actor.get_component_by_class(
+            unreal.PointLightComponent), lambda: actor.point_light_component):
+        try:
+            comp = getter()
+        except Exception:
+            comp = None
+        if comp is not None:
+            break
+    if comp is not None:
+        try:
+            comp.set_editor_property("intensity", float(ART["fire_intensity"]))
+        except Exception:
+            pass
+        try:
+            comp.set_editor_property("cast_shadows", False)
+        except Exception:
+            pass
+        try:
+            comp.set_editor_property("attenuation_radius", 1500.0)
+        except Exception:
+            pass
+        try:
+            comp.set_light_color(to_color01(ART["fire_color"]))
+        except Exception:
+            pass
+        for prop, val in (("use_temperature", True),
+                          ("temperature", 2100.0)):
+            try:
+                comp.set_editor_property(prop, val)
+            except Exception:
+                pass
+    return actor
+
+
+def decorate(actor_sub, meshes, layout, built):
+    """Deterministic trees, grass patches, wrecks, rubble and fire lights.
+
+    Nothing here may block the MAIN_* route, a road centre, an objective, a
+    spawn, a cover zone or a trap (see KeepOut).
+    """
+    keep = KeepOut(layout)
+    roads = _road_geometry(layout.get("roads", []))
+    rng = Rng(20240917)
+    counts = {"trees": 0, "grass": 0, "wrecks": 0, "buses": 0, "rubble": 0,
+              "fires": 0, "claimed": 0}
+    grass_mat = surf(meshes, "grass_ground", meshes.ground_mat)
+    dirt_mat = surf(meshes, "dirt_ground", meshes.ground_mat)
+    concrete_mat = surf(meshes, "concrete_gray_wall", meshes.grey_mat)
+    rust_mat = surf(meshes, "rust_wall", meshes.grey2_mat)
+    if meshes.props:
+        counts["claimed"] = len(meshes.props)
+
+    def claim(px, pz, radius, ignore_road=None):
+        return keep.free(px, pz, radius, ignore_road=ignore_road)
+
+    # ---- grass patches (thin slabs, world-XY tiled grass texture) --------
+    grass_spots = []
+    # plaza / stadium green and "parks" in the overrun districts
+    zones = [
+        ("plaza", 152.0, 84.0, 226.0, 148.0, 26),
+        ("park_nw", 12.0, 12.0, 70.0, 60.0, 10),
+        ("park_w", 8.0, 120.0, 56.0, 176.0, 8),
+        ("park_res", 250.0, 150.0, 340.0, 200.0, 10),
+        ("park_s", 70.0, 190.0, 150.0, 236.0, 8),
+    ]
+    for zname, x0, z0, x1, z1, want in zones:
+        placed = 0
+        tries = 0
+        while placed < want and tries < want * 30:
+            tries += 1
+            px = rng.uniform(x0, x1)
+            pz = rng.uniform(z0, z1)
+            # irregular, free-form patches (wide range of aspect ratios)
+            hx = rng.uniform(1.6, 7.0)
+            hz = rng.uniform(1.4, 4.5) * rng.uniform(0.5, 1.6)
+            if not claim(px, pz, max(hx, hz)):
+                continue
+            actor = spawn_box(
+                actor_sub, meshes, "RC_Grass_%s_%02d" % (zname, placed),
+                three_to_ue(px, pz, 1.0), (hx * 2.0, hz * 2.0, 0.02),
+                rng.uniform(0.0, 360.0), mesh=meshes.plane,
+                mat=grass_mat, subfolder="Decor/Grass")
+            # Wispy ground cover: no collision, no shadow casting.
+            try:
+                comp = actor.static_mesh_component
+                comp.set_collision_enabled(
+                    unreal.CollisionEnabled.NO_COLLISION)
+            except Exception:
+                pass
+            try:
+                actor.static_mesh_component.set_editor_property(
+                    "cast_shadow", False)
+            except Exception:
+                pass
+            counts["grass"] += 1
+            grass_spots.append((px, pz, max(hx, hz) * 0.7))
+            placed += 1
+
+    # ---- trees: on grass, in parks and along side-street kerbs -----------
+    tree_rng = Rng(771)
+    for (px, pz, gr) in grass_spots:
+        if tree_rng.next() < 0.55:
+            jx = px + tree_rng.uniform(-gr * 0.5, gr * 0.5)
+            jz = pz + tree_rng.uniform(-gr * 0.5, gr * 0.5)
+            if claim(jx, jz, 1.0):
+                spawn_prop(actor_sub, meshes, "RC_Tree_%03d" % counts["trees"],
+                           jx, jz, tree_rng.uniform(0.0, 360.0),
+                           tree_rng.uniform(4.5, 7.5), "Tree",
+                           meshes.cylinder, dirt_mat, subfolder="Decor/Trees")
+                counts["trees"] += 1
+    for seg in roads:
+        if seg["main"] or seg["length"] < 16.0:
+            continue
+        n = int(seg["length"] // 13.0)
+        for k in range(n):
+            if tree_rng.next() < 0.45:
+                continue
+            t = -seg["length"] / 2.0 + 5.0 + k * 13.0
+            lat = (seg["width"] / 2.0 + 2.4) * (1 if k % 2 else -1)
+            px = seg["cx"] + seg["dx"] * t - seg["dz"] * lat
+            pz = seg["cz"] + seg["dz"] * t + seg["dx"] * lat
+            if claim(px, pz, 1.2, ignore_road=seg["id"]):
+                spawn_prop(actor_sub, meshes,
+                           "RC_Tree_%03d" % counts["trees"], px, pz,
+                           tree_rng.uniform(0.0, 360.0),
+                           tree_rng.uniform(4.0, 6.5), "Tree",
+                           meshes.cylinder, dirt_mat, subfolder="Decor/Trees")
+                counts["trees"] += 1
+
+    # ---- wrecked cars / buses on SIDE streets ----------------------------
+    wreck_rng = Rng(4242)
+    wreck_spots = []
+    for seg in roads:
+        # only real streets (>= 6.5 m): wrecks must never plug a narrow
+        # subway/sewer tunnel or a dead-end lane's only passage.
+        if seg["main"] or seg["length"] < 14.0 or seg["width"] < 6.5:
+            continue
+        # kerb-side parking offset inside the carriageway, but always leaving
+        # the road centre line (>= 2.6 m clear of any vehicle body) open.
+        lateral = max(2.6, min(seg["width"] * 0.32, 3.1))
+        n = max(1, int(seg["length"] // 16.0))
+        for k in range(n):
+            roll = wreck_rng.next()
+            if roll > 0.62:
+                continue
+            bus = roll < 0.12 and seg["width"] >= 8.0
+            is_len = 9.0 if bus else 4.4
+            # footprint radius used for the keep-out checks (buses sit
+            # parallel to the kerb, so only their half-width matters).
+            radius = 2.2 if bus else 1.4
+            t = -seg["length"] / 2.0 + 6.0 + k * 16.0 + \
+                wreck_rng.uniform(-2.0, 2.0)
+            t = max(-seg["length"] / 2.0 + is_len / 2.0,
+                    min(seg["length"] / 2.0 - is_len / 2.0, t))
+            side = 1 if (k % 2 == 0) else -1
+            lat = side * lateral
+            px = seg["cx"] + seg["dx"] * t - seg["dz"] * lat
+            pz = seg["cz"] + seg["dz"] * t + seg["dx"] * lat
+            if abs(lat) < 2.2:
+                continue
+            if not claim(px, pz, radius, ignore_road=seg["id"]):
+                continue
+            yaw = seg["rot"] + wreck_rng.uniform(-22.0, 22.0)
+            if bus:
+                yaw = seg["rot"] + wreck_rng.uniform(-8.0, 8.0)
+            label = "RC_Bus_%03d" % counts["buses"] if bus else \
+                "RC_Car_%03d" % counts["wrecks"]
+            spawn_prop(actor_sub, meshes, label, px, pz, yaw,
+                       is_len, "Bus" if bus else "Car",
+                       meshes.chamfer or meshes.cube,
+                       rust_mat if bus else concrete_mat,
+                       subfolder="Decor/Wrecks")
+            if bus:
+                counts["buses"] += 1
+            else:
+                counts["wrecks"] += 1
+            wreck_spots.append((px, pz, bus))
+
+    # ---- rubble piles: dead ends, GATE_SEAL_* and perimeter walls --------
+    rubble_rng = Rng(9091)
+    rubble_spots = []   # (x, z, radius) of placed piles (fire-light fallback)
+    # (a) dead-end road ends
+    for seg in roads:
+        if "DEAD" not in seg["id"].upper():
+            continue
+        t = seg["length"] / 2.0 - 1.6
+        px = seg["cx"] + seg["dx"] * t
+        pz = seg["cz"] + seg["dz"] * t
+        if not claim(px, pz, 2.4, ignore_road=seg["id"]):
+            continue
+        spawn_prop(actor_sub, meshes, "RC_Rubble_DE_%s" % seg["id"],
+                   px, pz, rubble_rng.uniform(0.0, 360.0),
+                   rubble_rng.uniform(2.4, 3.6), "Rubble",
+                   meshes.chamfer or meshes.cube, concrete_mat,
+                   subfolder="Decor/Rubble")
+        counts["rubble"] += 1
+        rubble_spots.append((px, pz, 2.4))
+    # (b) long bare walls: GATE_SEAL_* rubble seals, the perimeter walls and
+    #     the long subway tunnel roofs / overpass decks to break their faces.
+    for w in layout.get("walls", []):
+        wid = str(f(w, "id", ""))
+        kind = str(f(w, "kind", "")).strip().lower()
+        long_deck = kind in ("overhead",) and \
+            max(f_float(w, "size_x_m", 0.0), f_float(w, "size_z_m", 0.0)) >= 30.0
+        if not (wid.upper().startswith("GATE_SEAL")
+                or kind == "perimeter" or long_deck):
+            continue
+        wx = f_float(w, "x_m", 0.0)
+        wz = f_float(w, "z_m", 0.0)
+        sx = f_float(w, "size_x_m", 4.0)
+        sz = f_float(w, "size_z_m", 4.0)
+        rot = f_float(w, "rot_deg", 0.0)
+        a = math.radians(-rot)
+        ux, uz = math.cos(a), math.sin(a)     # along the wall
+        nx, nz = -uz, ux                      # wall normal
+        # choose the side that faces the city centre
+        tox, toz = CITY_W_M / 2.0 - wx, CITY_H_M / 2.0 - wz
+        if tox * nx + toz * nz < 0.0:
+            nx, nz = -nx, -nz
+        long_axis_x = sx >= sz
+        length = sx if long_axis_x else sz
+        thick = sz if long_axis_x else sx
+        step = 9.0
+        n = max(1, int(length // step))
+        for k in range(n):
+            if rubble_rng.next() < 0.15:
+                continue
+            t = -length / 2.0 + step * 0.5 + k * step + \
+                rubble_rng.uniform(-2.0, 2.0)
+            off = thick / 2.0 + rubble_rng.uniform(1.6, 3.4)
+            px = wx + ux * t + nx * off
+            pz = wz + uz * t + nz * off
+            rad = rubble_rng.uniform(1.6, 2.8)
+            if not claim(px, pz, rad):
+                continue
+            spawn_prop(actor_sub, meshes,
+                       "RC_Rubble_%s_%02d" % (wid, k), px, pz,
+                       rubble_rng.uniform(0.0, 360.0), rad * 2.2, "Rubble",
+                       meshes.chamfer or meshes.cube, concrete_mat,
+                       subfolder="Decor/Rubble")
+            counts["rubble"] += 1
+            rubble_spots.append((px, pz, rad))
+
+    # ---- 30 warm flickerless point lights as fires near wrecks -----------
+    fires = 0
+    want_fires = 30
+    lit = []
+    if wreck_spots:
+        step = max(1, len(wreck_spots) // want_fires)
+        for i in range(0, len(wreck_spots), step):
+            if fires >= want_fires:
+                break
+            px, pz, bus = wreck_spots[i]
+            ox = (1.2 if bus else 0.7) * (1 if fires % 2 else -1)
+            try:
+                spawn_fire_light(actor_sub, px + ox, pz + (0.5 if bus else 0.3),
+                                 z_cm=150.0 if bus else 110.0)
+                fires += 1
+                lit.append((px, pz))
+            except Exception as exc:
+                warn("fire light spawn failed: %s" % exc)
+    # Top up to ~30 fire lights at rubble piles if few wrecks fit the streets.
+    if fires < want_fires:
+        for (px, pz, rad) in rubble_spots:
+            if fires >= want_fires:
+                break
+            try:
+                spawn_fire_light(actor_sub, px + 0.8, pz - 0.6, z_cm=120.0)
+                fires += 1
+                lit.append((px, pz))
+            except Exception as exc:
+                warn("fire light spawn failed: %s" % exc)
+                break
+    counts["fires"] = fires
+
+    log("decoration: %s" % ", ".join("%s=%d" % (k, counts[k])
+                                     for k in sorted(counts)))
+    return counts
 
 
 # ----------------------------------------------------------------------------
@@ -981,6 +1728,15 @@ def validate(layout, built):
     if natives:
         log("native C++ markers: %s (0 = class not compiled yet, "
             "placeholders used)" % natives)
+    decor = built.get("decor") or {}
+    if decor:
+        log("decor (all outside MAIN_* fairway, road centres, objectives, "
+            "spawns, covers, traps): %s"
+            % ", ".join("%s=%d" % (k, decor[k]) for k in sorted(decor)))
+        if not decor.get("trees"):
+            warn("no trees placed (prop meshes missing or keep-out too tight)")
+        if not decor.get("fires"):
+            warn("no fire lights placed (no wrecks?)")
     log("validate: %s" % ("PASS" if ok else "FAIL"))
     return ok
 
@@ -1031,6 +1787,11 @@ def main():
     built["hordes"], natives["horde"] = n, n_real
     built["natives"] = natives
     built["labels"] = build_sector_labels(actor_sub, layout["districts"])
+    try:
+        built["decor"] = decorate(actor_sub, meshes, layout, built)
+    except Exception as exc:
+        err("decoration pass failed: %s\n%s" % (exc, traceback.format_exc()))
+        built["decor"] = {}
     build_atmosphere(actor_sub)
 
     ok = validate(layout, built)

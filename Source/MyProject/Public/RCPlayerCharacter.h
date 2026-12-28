@@ -313,6 +313,8 @@ protected:
 
 private:
 	bool bWantsSprint = false;
+	/** Previous-frame sprint state: edge detection for the sprint-start voice. */
+	bool bWasSprinting = false;
 	bool bCrouchToggled = false;
 	bool bCrouchHeld = false;
 	float DistanceSinceStep = 0.f;

@@ -1,6 +1,7 @@
 // Ruined City -- Stage 1 feel. See RCFootstepComponent.h.
 #include "RCFootstepComponent.h"
 
+#include "RCGameAudio.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 
@@ -66,5 +67,15 @@ void URCFootstepComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 		LastStepInfo.bSprinting = bSprinting;
 		LastStepInfo.Location = Location;
 		OnFootstep.Broadcast(LastStepInfo);
+		// Own footsteps (2D): random variant, pitch jitter, quieter when crouched.
+		const APawn* OwnerPawn = Cast<APawn>(GetOwner());
+		if (OwnerPawn == nullptr || OwnerPawn->IsPlayerControlled())
+		{
+			if (URCGameAudio* Audio = URCGameAudio::Get(GetWorld()))
+			{
+				const float Volume = bCrouched ? 0.35f : (bSprinting ? 0.9f : 0.65f);
+				Audio->Play2D(FName(TEXT("sfx_step")), Volume, 0.12f);
+			}
+		}
 	}
 }

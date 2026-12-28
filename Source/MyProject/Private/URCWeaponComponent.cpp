@@ -5,6 +5,7 @@
 #include "RCZombieCharacter.h"
 #include "RCNoiseSubsystem.h"
 #include "RCNoiseTypes.h"
+#include "RCGameAudio.h"
 #include "RC.h"
 
 #include "Camera/CameraComponent.h"
@@ -56,10 +57,20 @@ void URCWeaponComponent::SetupViewmodel(UCameraComponent* Camera, USkeletalMeshC
 	}
 	ViewCam = Camera;
 	bUseExternalFPSViewmodel = false;
-	// Custom synthesized laser burst: 3-chirp pattern aligned to RoundsPerBurst,
-	// seamless loop for hold-to-fire; MP3 fallbacks kept as slot 1.
+	// Rifle loop: imported sfx_rifle_loop is slot 0; the synthesized laser burst
+	// stays as fallback when the audio import has not run.
 	ShotSounds[0] = Cast<USoundBase>(StaticLoadObject(USoundBase::StaticClass(), nullptr,
-		TEXT("/Game/RuinedCity/Weapons/LaserRifle/AudioSynth/rc_laser_burst.rc_laser_burst")));
+		TEXT("/Game/RuinedCity/Audio/sfx_rifle_loop.sfx_rifle_loop")));
+	if (ShotSounds[0] != nullptr)
+	{
+		UE_LOG(LogRC, Log, TEXT("WeaponViewmodel: fire loop = sfx_rifle_loop (%s)"), *ShotSounds[0]->GetName());
+	}
+	else
+	{
+		ShotSounds[0] = Cast<USoundBase>(StaticLoadObject(USoundBase::StaticClass(), nullptr,
+			TEXT("/Game/RuinedCity/Weapons/LaserRifle/AudioSynth/rc_laser_burst.rc_laser_burst")));
+		UE_LOG(LogRC, Warning, TEXT("WeaponViewmodel: sfx_rifle_loop missing; fire loop falls back to rc_laser_burst"));
+	}
 	ShotSounds[1] = Cast<USoundBase>(StaticLoadObject(USoundBase::StaticClass(), nullptr,
 		TEXT("/Game/RuinedCity/Weapons/LaserRifle/Audio/Rapid_burst_of_three__1-1798094751911.Rapid_burst_of_three__1-1798094751911")));
 	// Looping burst audio lives in an audio component: Play() on press, FadeOut
@@ -473,6 +484,12 @@ void URCWeaponComponent::TryFire()
 		}
 		else
 		{
+			// Bone dry: hammer click + "empty" line, then the melee fallback.
+			if (URCGameAudio* Audio = URCGameAudio::Get(GetWorld()))
+			{
+				Audio->Play2D(FName(TEXT("sfx_dry")), 1.0f, 0.04f);
+				Audio->Play2D(FName(TEXT("vo_empty")), 1.0f, 0.02f);
+			}
 			TryMeleeSwing();
 		}
 		return;
@@ -482,6 +499,11 @@ void URCWeaponComponent::TryFire()
 	FireCooldown = FireInterval;
 	ExecuteShot(Burst);
 	PlayFireAnim();
+	// Occasional fire line: the bank's own cooldown + chance roll gate it.
+	if (URCGameAudio* Audio = URCGameAudio::Get(GetWorld()))
+	{
+		Audio->Play2D(FName(TEXT("vo_fire")), 1.0f, 0.03f);
+	}
 }
 
 bool URCWeaponComponent::IsFireAnimActive() const
@@ -559,6 +581,11 @@ void URCWeaponComponent::TryReload()
 		return;
 	}
 	bReloading = true;
+	if (URCGameAudio* Audio = URCGameAudio::Get(GetWorld()))
+	{
+		Audio->Play2D(FName(TEXT("sfx_reload")), 1.0f, 0.03f);
+		Audio->Play2D(FName(TEXT("vo_reload")), 1.0f, 0.02f);
+	}
 	float AuthoredReloadLength = 0.0f;
 	if (const UAnimSequence* ReloadSeq = Cast<UAnimSequence>(ArmsReloadAnim))
 	{

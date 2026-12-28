@@ -11,6 +11,7 @@
 #include "RCSpawnDirector.h"
 #include "RCCheckpointTrigger.h"
 #include "RCSaveSubsystem.h"
+#include "RCGameAudio.h"
 #include "RCTrapBase.h"
 #include "RCTripwireTrap.h"
 #include "RCGlassTrap.h"
@@ -47,6 +48,11 @@ void ARCGameMode::InitGame(const FString& MapName, const FString& Options, FStri
 void ARCGameMode::StartPlay()
 {
 	Super::StartPlay();
+	// Quiet 2D city ambience loop for the whole run.
+	if (URCGameAudio* Audio = URCGameAudio::Get(GetWorld()))
+	{
+		Audio->StartAmbience();
+	}
 	SpawnDaylight();
 	SpawnRunManagers();
 	SpawnCheckpointTriggers();

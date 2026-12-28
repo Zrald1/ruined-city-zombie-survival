@@ -15,6 +15,7 @@
 #include "RCZombieSpawner.h"
 #include "RCAntiStuckComponent.h"
 #include "RCAmmoPickup.h"
+#include "RCGameAudio.h"
 #include "Perception/AISense_Damage.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -152,7 +153,7 @@ float ARCZombieCharacter::TakeDamage(float DamageAmount, FDamageEvent const& Dam
 	}
 	OnHitReact.Broadcast(HitDir);
 	PlayHitReact(HitDir); // S5 anim hook (base C++ intentionally empty).
-	OnZombieSound.Broadcast(EZombieSoundKind::Hit);
+	EmitZombieSound(EZombieSoundKind::Hit);
 	return ActualDamage;
 }
 
@@ -322,7 +323,7 @@ bool ARCZombieCharacter::TryStartAttack(AActor* Target)
 	bIsAttacking = true;
 	AttackPatternIndex = (AttackPatternIndex + 1) % 3;
 	OnAttackStarted.Broadcast(Target);
-	OnZombieSound.Broadcast(EZombieSoundKind::Attack);
+	EmitZombieSound(EZombieSoundKind::Attack);
 	StartRetargetedAttackVisuals();
 
 	// Timing windows: windup (telegraph) -> strike (range re-check + damage)
@@ -532,7 +533,7 @@ void ARCZombieCharacter::Die(AController* Killer, AActor* DamageCauser, const FD
 	}
 
 	OnZombieDied.Broadcast(this, Killer, DamageCauser);
-	OnZombieSound.Broadcast(EZombieSoundKind::Death);
+	EmitZombieSound(EZombieSoundKind::Death);
 
 	// Ammo drop: glowing orb at the corpse; player overlap grants a magazine.
 	if (UWorld* World = GetWorld())
@@ -584,7 +585,7 @@ void ARCZombieCharacter::RequestGroan()
 	{
 		return;
 	}
-	OnZombieSound.Broadcast(EZombieSoundKind::Groan);
+	EmitZombieSound(EZombieSoundKind::Groan);
 }
 
 void ARCZombieCharacter::ScheduleNextGroan()
@@ -613,6 +614,17 @@ void ARCZombieCharacter::HandleGroanTimer()
 	{
 		return;
 	}
-	OnZombieSound.Broadcast(EZombieSoundKind::Groan);
+	EmitZombieSound(EZombieSoundKind::Groan);
 	ScheduleNextGroan(); // One-shot chain keeps intervals randomized.
+}
+
+void ARCZombieCharacter::EmitZombieSound(EZombieSoundKind SoundKind)
+{
+	// Delegate stays the public contract; the sample bank does the playback at
+	// this zombie's location (positional, distance attenuated, globally capped).
+	OnZombieSound.Broadcast(SoundKind);
+	if (URCGameAudio* Audio = URCGameAudio::Get(GetWorld()))
+	{
+		Audio->PlayZombieVocal(SoundKind, GetActorLocation());
+	}
 }

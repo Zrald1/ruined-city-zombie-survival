@@ -288,6 +288,9 @@ private:
 	UPROPERTY()
 	TObjectPtr<UMaterialInstanceDynamic> TintMID = nullptr;
 
+	/** Audio fan-out: broadcasts OnZombieSound and plays the positional cue
+	 *  (imported sample, else the procedural fallback) at this zombie. */
+	void EmitZombieSound(EZombieSoundKind SoundKind);
 	/** Strike callback (timer-bound, non-UFUNCTION by design). */
 	void PerformMeleeStrike(TWeakObjectPtr<AActor> WeakTarget);
 	/** Recover callback (timer-bound, non-UFUNCTION by design). */

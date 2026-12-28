@@ -14,6 +14,8 @@
 #include "RCSafeZone.h"         // auto-spawned sanctuary beacon
 #include "RCMirror.h"           // spawn mirror: see own armed body
 #include "RCObjectiveManager.h" // LayoutMetersToWorld for the beacon spot
+#include "RCGameAudio.h"         // sample-based voice/sfx bank
+#include "RCZombieCharacter.h"   // bite attribution in TakeDamage
 #include "RC.h"                 // LogRC
 #include "Kismet/GameplayStatics.h"
 #include "KismetAnimationLibrary.h"
@@ -558,6 +560,19 @@ float ARCPlayerCharacter::TakeDamage(float DamageAmount, FDamageEvent const& Dam
 	}
 	Health = FMath::Clamp(Health - DamageAmount, 0.f, MaxHealth);
 	OnHealthChanged.Broadcast(Health);
+	if (URCGameAudio* Audio = URCGameAudio::Get(GetWorld()))
+	{
+		if (Cast<ARCZombieCharacter>(DamageCauser) != nullptr)
+		{
+			// Bitten: wet bite + screamed "bitten" line.
+			Audio->Play2D(FName(TEXT("sfx_bite")), 1.0f, 0.05f);
+			Audio->Play2D(FName(TEXT("vo_bitten")), 1.0f, 0.02f);
+		}
+		else
+		{
+			Audio->Play2D(FName(TEXT("vo_hurt")), 1.0f, 0.03f);
+		}
+	}
 	if (APlayerController* PC = Cast<APlayerController>(Controller))
 	{
 		if (ARCCameraManager* CamMan = Cast<ARCCameraManager>(PC->PlayerCameraManager))
@@ -847,6 +862,15 @@ void ARCPlayerCharacter::UpdateSprintAndStamina(float DeltaSeconds)
 		bCanSprint = bMoving && bForward;
 	}
 	bSprinting = bCanSprint;
+	if (bSprinting && !bWasSprinting)
+	{
+		// Sprint start: occasional effort line (bank chance roll gates it).
+		if (URCGameAudio* Audio = URCGameAudio::Get(GetWorld()))
+		{
+			Audio->Play2D(FName(TEXT("vo_run")), 0.9f, 0.02f);
+		}
+	}
+	bWasSprinting = bSprinting;
 
 	static bool bLoggedSprint = false;
 	if (bSprinting != bLoggedSprint)
@@ -977,6 +1001,10 @@ void ARCPlayerCharacter::StartExhausted()
 	bSprinting = false;
 	ExhaustTimeLeft = ExhaustDuration;
 	OnStaminaChanged.Broadcast(Stamina, true);
+	if (URCGameAudio* Audio = URCGameAudio::Get(GetWorld()))
+	{
+		Audio->Play2D(FName(TEXT("vo_tired")), 1.0f, 0.02f);
+	}
 }
 
 void ARCPlayerCharacter::Die(AController* /*EventInstigator*/, AActor* DamageCauser, const FDamageEvent& DamageEvent)
@@ -986,7 +1014,12 @@ void ARCPlayerCharacter::Die(AController* /*EventInstigator*/, AActor* DamageCau
 	bSprinting = false;
 	bCrouchToggled = false;
 	bCrouchHeld = false;
+	bWasSprinting = false;
 	CurrentInteractTarget = nullptr;
+	if (URCGameAudio* Audio = URCGameAudio::Get(GetWorld()))
+	{
+		Audio->Play2D(FName(TEXT("vo_death")), 1.0f, 0.02f);
+	}
 
 	// Cause tag: prefer the damage type, fall back to the killer's class name.
 	FName Cause = NAME_None;
