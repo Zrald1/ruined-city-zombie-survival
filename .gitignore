@@ -1,0 +1,11 @@
+Binaries/
+Intermediate/
+DerivedDataCache/
+Saved/
+**/Binaries/
+**/Intermediate/
+**/__pycache__/
+.devin/
+.vs/
+*.sln
+Staging/

@@ -1,0 +1,100 @@
+// Ruined City -- smoke console command (Stage 5, solo-authored).
+// `rc.smoke` spawns the scripted runner in the live game world. Headless:
+// UnrealEditor.exe <uproject> <map> -game -unattended -ExecCmds="rc.smoke" -log
+#include "RCSmokeRunner.h"
+
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "HAL/IConsoleManager.h"
+
+static void RCRunSmoke(const TArray<FString>& Args)
+{
+	(void)Args;
+	if (GEngine == nullptr)
+	{
+		return;
+	}
+	for (const FWorldContext& Ctx : GEngine->GetWorldContexts())
+	{
+		UWorld* World = Ctx.World();
+		if (World != nullptr && Ctx.WorldType == EWorldType::Game)
+		{
+			World->SpawnActor<ARCSmokeRunner>();
+			return;
+		}
+	}
+}
+
+static FAutoConsoleCommand RCRunSmokeCommand(
+	TEXT("rc.smoke"),
+	TEXT("Run the scripted Ruined City gameplay smoke test."),
+	FConsoleCommandWithArgsDelegate::CreateStatic(&RCRunSmoke));
+
+static void RCRunInputProbe(const TArray<FString>& Args)
+{
+	(void)Args;
+	if (GEngine == nullptr)
+	{
+		return;
+	}
+	for (const FWorldContext& Ctx : GEngine->GetWorldContexts())
+	{
+		UWorld* World = Ctx.World();
+		if (World != nullptr && Ctx.WorldType == EWorldType::Game)
+		{
+			World->SpawnActor<ARCInputProbeRunner>();
+			return;
+		}
+	}
+}
+
+static FAutoConsoleCommand RCRunInputProbeCommand(
+	TEXT("rc.inputprobe"),
+	TEXT("Measure real player input effects for look and jump."),
+	FConsoleCommandWithArgsDelegate::CreateStatic(&RCRunInputProbe));
+
+static void RCRunZombieMoveProbe(const TArray<FString>& Args)
+{
+	(void)Args;
+	if (GEngine == nullptr)
+	{
+		return;
+	}
+	for (const FWorldContext& Ctx : GEngine->GetWorldContexts())
+	{
+		UWorld* World = Ctx.World();
+		if (World != nullptr && Ctx.WorldType == EWorldType::Game)
+		{
+			World->SpawnActor<ARCZombieMoveProbeRunner>();
+			return;
+		}
+	}
+}
+
+static FAutoConsoleCommand RCRunZombieMoveProbeCommand(
+	TEXT("rc.zombiemoveprobe"),
+	TEXT("Measure real zombie locomotion over ten seconds."),
+	FConsoleCommandWithArgsDelegate::CreateStatic(&RCRunZombieMoveProbe));
+
+static void RCRunZombieChaseProbe(const TArray<FString>& Args)
+{
+	(void)Args;
+	if (GEngine == nullptr)
+	{
+		return;
+	}
+	for (const FWorldContext& Ctx : GEngine->GetWorldContexts())
+	{
+		UWorld* World = Ctx.World();
+		if (World != nullptr && Ctx.WorldType == EWorldType::Game)
+		{
+			World->SpawnActor<ARCZombieChaseProbeRunner>();
+			return;
+		}
+	}
+}
+
+static FAutoConsoleCommand RCRunZombieChaseProbeCommand(
+	TEXT("rc.zombiechaseprobe"),
+	TEXT("Measure whether a zombie detects, chases, and closes on the player."),
+	FConsoleCommandWithArgsDelegate::CreateStatic(&RCRunZombieChaseProbe));

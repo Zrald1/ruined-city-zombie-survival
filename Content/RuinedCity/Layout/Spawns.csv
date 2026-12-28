@@ -1,0 +1,7 @@
+id,role,name,cx,cz,yaw_deg,color,notes
+SPAWN_PLAYER,player,Survivor-1,180,222,180,,crash site basement safe zone - faces north
+SPAWN_VANCE,companion,VANCE,177.5,224.0,180,3b82f6,start safe room offset
+SPAWN_MAYA,companion,MAYA,182.5,224.0,180,f59e0b,start safe room offset
+SPAWN_ROOK,companion,ROOK,176.5,226.0,180,14b8a6,start safe room offset
+SPAWN_ELENA,companion,ELENA,183.5,226.0,180,f43f5e,start safe room offset
+RESPAWN_PLAZA,checkpoint_respawn,Squad,153,157,270,,"plaza shelter checkpoint (west of main lane, beside the commercial link)"

@@ -1,0 +1,7 @@
+﻿Name,Id,Title,Hint,HordeId,TargetX_M,TargetZ_M,RadiusM,KillCount,HoldTimeS,NextId
+reach_plaza,reach_plaza,Reach the plaza west rim,Leave the crash-site safe room and follow the lane north to the west rim of the plaza.,,180,173,14,0,0,clear_tomb
+clear_tomb,clear_tomb,Clear the stadium horde,Put down the plaza horde. No survivors left standing.,HORDE_PLAZA,185,110,25,10,0,vault_ring
+vault_ring,vault_ring,Cross the commercial canyon,Cut west at the plaza rim and push down the commercial skyscraper canyon. Keep moving.,,142,104,10,0,0,activate_alarm
+activate_alarm,activate_alarm,Trigger the canyon breaker,Throw the breaker at the north end of the commercial canyon. It WILL ring the yard.,,142,70,5,0,0,defend_bridge
+defend_bridge,defend_bridge,Hold the river approach causeway,Survive the wave on the river approach while the fortified river gate unlocks.,,179,45,12,0,60,exfiltrate
+exfiltrate,exfiltrate,Exfiltrate through the river gate,Reach the fortified river gate and get out.,,216,12,6,0,0,

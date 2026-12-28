@@ -1,0 +1,15 @@
+; fxlab: a reference effects gallery. Copy it to a scratch folder and render strips with ../fx_strip.py.
+config_version=5
+
+[application]
+config/name="fxlab"
+run/main_scene="res://lab.tscn"
+config/features=PackedStringArray("4.7", "GL Compatibility")
+
+[display]
+window/size/viewport_width=960
+window/size/viewport_height=540
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"

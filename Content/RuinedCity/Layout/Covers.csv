@@ -1,0 +1,9 @@
+id,district,cx,cz,hx,hz,r,notes
+COV_START,C4,174,206,4.5,4.5,4.5,crash-site rubble cover (west of main lane)
+COV_PLAZA_W,C2,170,177,4.5,4.5,4.5,plaza west rim cover (west of main lane)
+COV_COM_LINK,C2,153,156,4.5,4.5,4.5,commercial south link cover (south of main lane)
+COV_COM_CANYON,C2,136,118,4.5,4.5,4.5,commercial canyon cover (beside main lane)
+COV_COM_EXIT,C1,160,58,4.5,4.5,4.5,commercial north exit cover (north of main lane)
+COV_RIVER_APPROACH,D1,185,47,4.5,4.5,4.5,river approach cover (east of main lane)
+COV_RIVER_GATE,D1,205,26,4.5,4.5,4.5,river-gate causeway cover (north of main lane)
+COV_SUBWAY,B3,95,178,4.5,4.5,4.5,subway pillar cover (dead end)

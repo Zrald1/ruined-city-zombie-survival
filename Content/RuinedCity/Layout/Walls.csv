@@ -1,0 +1,280 @@
+id,district,kind,cx,cz,sx,sz,h,ymin,rot_deg,notes
+PERI_N_W,--,perimeter,105,-1,210,2,9,0,0,north edge west of river gate
+PERI_N_E,--,perimeter,290,-1,140,2,9,0,0,north edge east of river gate
+PERI_S,--,perimeter,180,241,364,2,9,0,0,south edge wall
+PERI_W,--,perimeter,-1,120,2,244,9,0,0,west edge wall
+PERI_E,--,perimeter,361,120,2,244,9,0,0,east edge wall
+IND_CUT_WALL,E1,bunker,309.5,20,1,40,6,0,0,severs the NE nest lane from the old east route exit
+START_PAD,C4,cylinder,180,222,25,18,0.2,0,0,flat crash-site pad
+START_SAFE_W,C4,bunker,168,222,1.2,18,3.2,0,0,safe basement west wall
+START_SAFE_E,C4,bunker,192,222,1.2,18,3.2,0,0,safe basement east wall
+START_SAFE_S,C4,bunker,180,231,24,1.2,3.2,0,0,safe basement south wall
+START_ROOF_W,C4,overhead,174,224,10,13,0.45,3.2,0,partial basement roof west
+START_ROOF_E,C4,overhead,187,224,8,13,0.45,3.2,0,partial basement roof east
+START_FUSELAGE,C4,ruin,162,218,15,4,2.2,0,-25,crashed fuselage fragment west of escape lane
+START_WING,C4,ruin,187,226,13,3,1.2,0,35,broken aircraft wing
+START_RUBBLE_1,C4,ruin,165,213,5,4,1.8,0,12,crash rubble west of escape lane
+START_RUBBLE_2,C4,ruin,198,215,4,5,1.5,0,-18,crash rubble east of escape lane
+START_RUBBLE_3,C4,ruin,171,232,5,3,1.2,0,40,crash rubble
+START_RUBBLE_4,C4,ruin,191,232,4,4,1.4,0,-35,crash rubble
+RIVER_BED,D1,prop,180,7,360,13,0.12,0,0,flat river strip visual
+GATE_TOWER_W,D1,building,203,14,6,6,8.5,0,0,river gate west tower
+GATE_TOWER_E,D1,building,226,14,6,6,8.5,0,0,river gate east tower
+GATE_BLASTDOOR_W,D1,blastdoor,208,10,5,2.2,6.8,0,0,fortified river gate west sliding panel
+GATE_BLASTDOOR_E,D1,blastdoor,224,10,5,2.2,6.8,0,0,fortified river gate east sliding panel
+GATE_WALL_W,D1,bunker,204,16,8,2,4.5,0,0,gate wall west
+GATE_WALL_E,D1,bunker,228,16,8,2,4.5,0,0,gate wall east
+GATE_WALL_W2,D1,bunker,197,16,9,2,4.5,0,0,gate wall west extension
+GATE_WALL_E2,D1,bunker,235,16,9,2,4.5,0,0,gate wall east extension
+GATE_CAUSEWAY_L,D1,barrier,209,17.5,1.2,11,1.35,0,0,causeway barrier west flank of gate lane
+GATE_CAUSEWAY_R,D1,barrier,223,17.5,1.2,11,1.35,0,0,causeway barrier east flank of gate lane
+STADIUM_RING_01,D2,ruin,221.71,122.42,14.5,3.2,6.1,0,-101.98,stadium oval ring segment
+STADIUM_RING_02,D2,ruin,217.91,134,14.5,3.2,7,0,-114.56,stadium oval ring segment
+STADIUM_RING_03,D2,ruin,211.87,143.94,14.5,3.2,5.2,0,-128.37,stadium oval ring segment
+STADIUM_RING_04,D2,ruin,204,151.57,14.5,3.2,6.1,0,-143.9,stadium oval ring segment
+STADIUM_RING_05,D2,ruin,194.84,156.36,14.5,3.2,7,0,-161.3,stadium oval ring segment
+STADIUM_RING_08,D2,ruin,166,151.57,14.5,3.2,7,0,143.9,stadium oval ring segment
+STADIUM_RING_09,D2,ruin,158.13,143.94,14.5,3.2,5.2,0,128.37,stadium oval ring segment
+STADIUM_RING_10,D2,ruin,152.09,134,14.5,3.2,6.1,0,114.56,stadium oval ring segment
+STADIUM_RING_11,D2,ruin,148.29,122.42,14.5,3.2,7,0,101.98,stadium oval ring segment
+STADIUM_RING_13,D2,ruin,148.29,97.58,14.5,3.2,6.1,0,78.02,stadium oval ring segment
+STADIUM_RING_14,D2,ruin,152.09,86,14.5,3.2,7,0,65.44,stadium oval ring segment
+STADIUM_RING_15,D2,ruin,158.13,76.06,14.5,3.2,5.2,0,51.63,stadium oval ring segment
+STADIUM_RING_19,D2,ruin,194.84,63.64,14.5,3.2,6.1,0,-18.7,stadium oval ring segment
+STADIUM_RING_20,D2,ruin,204,68.43,14.5,3.2,7,0,-36.1,stadium oval ring segment
+STADIUM_RING_21,D2,ruin,211.87,76.06,14.5,3.2,5.2,0,-51.63,stadium oval ring segment
+STADIUM_RING_22,D2,ruin,217.91,86,14.5,3.2,6.1,0,-65.44,stadium oval ring segment
+STADIUM_RING_23,D2,ruin,221.71,97.58,14.5,3.2,7,0,-78.02,stadium oval ring segment
+STADIUM_FLOOR,D2,cylinder,185,110,56,74,0.14,0,0,flat oval stadium/plaza floor
+PLAZA_FOUNTAIN,D2,cylinder,185,110,9,9,1.4,0,0,central crater fountain
+PLAZA_PILLAR_0,D2,pillar,160,82,2.2,2.2,7,0,0,exposed plaza pillar
+PLAZA_PILLAR_1,D2,pillar,210,82,2.2,2.2,7,0,0,exposed plaza pillar
+PLAZA_PILLAR_2,D2,pillar,160,138,2.2,2.2,7,0,0,exposed plaza pillar
+PLAZA_PILLAR_3,D2,pillar,210,138,2.2,2.2,7,0,0,exposed plaza pillar
+COM_TOWER_1,C1,building,72,46,18,14,30,0,0,commercial skyscraper ruin
+COM_TOWER_2,C1,building,99,43,14,12,24,0,-4,commercial skyscraper ruin
+COM_TOWER_3,C1,building,130,48,16,16,32,0,5,commercial skyscraper ruin
+COM_RUIN_4,C1,building,68,82,15,18,18,0,8,commercial skyscraper ruin
+COM_TOWER_5,C1,building,99,80,16,14,26,0,0,commercial skyscraper ruin
+COM_RUIN_6,C1,building,131,91,14,16,20,0,-6,commercial skyscraper ruin
+COM_BLOCK_7,C1,building,75,116,18,12,12,0,0,commercial skyscraper ruin
+COM_BLOCK_8,C1,building,113,119,20,12,16,0,3,commercial skyscraper ruin
+COM_SHARD_9,C1,building,134,70,6,12,22,0,-12,commercial skyscraper ruin
+COM_SHARD_10,C1,building,57,101,9,13,14,0,15,commercial skyscraper ruin
+COM_RUBBLE_0,C1,ruin,88,66,5,4,1.6,0,0,commercial collapse rubble
+COM_RUBBLE_1,C1,ruin,119,105,5,4,1.6,0,17,commercial collapse rubble
+COM_RUBBLE_2,C1,ruin,66,128,5,4,1.6,0,34,commercial collapse rubble
+COM_RUBBLE_3,C1,ruin,131,120,5,4,1.6,0,51,commercial collapse rubble
+SUB_ROOF_N,A3,overhead,94,150,112,7,0.55,3,0,subway tunnel roof
+SUB_ROOF_M,A3,overhead,94,178,112,7,0.55,3,0,subway tunnel roof
+SUB_ROOF_S,A3,overhead,89,206,102,7,0.55,3,0,subway tunnel roof
+SUB_ROOF_VW,A3,overhead,60,178,7,86,0.55,3,0,subway tunnel roof
+SUB_ROOF_VM,A3,overhead,95,178,7,86,0.55,3,0,subway tunnel roof
+SUB_ROOF_VE,A3,overhead,130,178,7,86,0.55,3,0,subway tunnel roof
+SUB_PILLAR_48_150,A3,pillar,48,150,1.2,1.2,3,0,0,subway support pillar
+SUB_PILLAR_48_178,A3,pillar,48,178,1.2,1.2,3,0,0,subway support pillar
+SUB_PILLAR_48_206,A3,pillar,48,206,1.2,1.2,3,0,0,subway support pillar
+SUB_PILLAR_78_150,A3,pillar,78,150,1.2,1.2,3,0,0,subway support pillar
+SUB_PILLAR_78_178,A3,pillar,78,178,1.2,1.2,3,0,0,subway support pillar
+SUB_PILLAR_78_206,A3,pillar,78,206,1.2,1.2,3,0,0,subway support pillar
+SUB_PILLAR_108_150,A3,pillar,108,150,1.2,1.2,3,0,0,subway support pillar
+SUB_PILLAR_108_178,A3,pillar,108,178,1.2,1.2,3,0,0,subway support pillar
+SUB_PILLAR_108_206,A3,pillar,108,206,1.2,1.2,3,0,0,subway support pillar
+SUB_PILLAR_138_150,A3,pillar,138,150,1.2,1.2,3,0,0,subway support pillar
+SUB_PILLAR_138_178,A3,pillar,138,178,1.2,1.2,3,0,0,subway support pillar
+SUB_PILLAR_138_206,A3,pillar,138,206,1.2,1.2,3,0,0,subway support pillar
+SUB_COLLAPSE_0,A3,ruin,101,150,7,5,2.2,0,12,collapsed subway tunnel rubble
+SUB_COLLAPSE_1,A3,ruin,43,205,7,5,2.2,0,-20,collapsed subway tunnel rubble
+SUB_COLLAPSE_2,A3,ruin,132,178,7,5,2.2,0,28,collapsed subway tunnel rubble
+SUB_COLLAPSE_3,A3,ruin,78,132,7,5,2.2,0,0,collapsed subway tunnel rubble
+IND_WH_NW,E1,building,244,36,18,14,8,0,0,industrial warehouse maze block
+IND_WH_NE,E1,building,305,42,30,18,10,0,0,industrial warehouse maze block
+IND_WH_W,E1,building,244,94,16,24,7,0,0,industrial warehouse maze block
+IND_WH_E,E1,building,306,94,26,20,11,0,0,industrial warehouse maze block
+IND_WH_FAR,E1,building,332,70,13,24,8,0,0,industrial warehouse maze block
+IND_WH_S,E1,building,292,124,24,10,6,0,-4,industrial warehouse maze block
+IND_TANK_0,E1,pillar,325,108,7,7,8,0,0,industrial cylindrical tank
+IND_TANK_1,E1,pillar,336,105,7,7,8,0,0,industrial cylindrical tank
+IND_TANK_2,E1,pillar,318,58,7,7,8,0,0,industrial cylindrical tank
+IND_BOXCAR_0,E1,boxcar,282,116,4.5,11,3.8,0,0,industrial boxcar maze piece
+IND_BOXCAR_1,E1,boxcar,283,48,4.5,11,3.8,0,0,industrial boxcar maze piece
+IND_BOXCAR_2,E1,boxcar,315,82,4.5,11,3.8,0,8,industrial boxcar maze piece
+IND_BOXCAR_3,E1,boxcar,333,122,4.5,11,3.8,0,-6,industrial boxcar maze piece
+IND_CRANE_BEAM,E1,overhead,300,105,24,4,1,8,0,falling crane overhead beam
+IND_CRANE_LEG_W,E1,pillar,290,105,1.6,1.6,8,0,0,crane west leg
+IND_CRANE_LEG_E,E1,pillar,310,105,1.6,1.6,8,0,0,crane east leg
+HWY_DECK_W,D3,overhead,232.5,150,49.24,11,1.2,5.5,23.96,collapsed highway overpass west span
+HWY_DECK_M,D3,overhead,280,137,50.36,11,1.2,5.5,6.84,collapsed highway overpass middle span
+HWY_DECK_E,F3,overhead,326.5,130,43.74,11,1.2,5.5,10.54,collapsed highway overpass east span
+HWY_PILLAR_0,D3,pillar,222,154,2.4,2.4,5.5,0,0,highway overpass support
+HWY_PILLAR_1,D3,pillar,255,140,2.4,2.4,5.5,0,0,highway overpass support
+HWY_PILLAR_2,D3,pillar,292,136,2.4,2.4,5.5,0,0,highway overpass support
+HWY_PILLAR_3,D3,pillar,330,130,2.4,2.4,5.5,0,0,highway overpass support
+HWY_RUBBLE_0,D3,ruin,255,148,7,5,2,0,-18,collapsed highway rubble
+HWY_RUBBLE_1,D3,ruin,270,137,7,5,2,0,12,collapsed highway rubble
+HWY_RUBBLE_2,D3,ruin,238,162,7,5,2,0,35,collapsed highway rubble
+RES_APT_NW,E3,building,246,160,14,12,12,0,0,residential apartment ruin
+RES_APT_N,E3,building,278,158,18,14,16,0,3,residential apartment ruin
+RES_APT_NE,E3,building,322,162,16,14,13,0,-5,residential apartment ruin
+RES_APT_W,E3,building,244,190,15,15,10,0,0,residential apartment ruin
+RES_APT_MID,E3,building,280,190,18,16,18,0,0,residential apartment ruin
+RES_APT_E,E3,building,322,192,18,15,15,0,4,residential apartment ruin
+RES_APT_SW,E3,building,252,220,16,12,12,0,-3,residential apartment ruin
+RES_APT_S,E3,building,288,218,20,14,14,0,0,residential apartment ruin
+RES_APT_SE,E3,building,328,220,14,14,9,0,8,residential apartment ruin
+RES_RUBBLE_0,E3,ruin,262,176,5,4,1.4,0,0,residential rubble
+RES_RUBBLE_1,E3,ruin,306,176,5,4,1.4,0,23,residential rubble
+RES_RUBBLE_2,E3,ruin,266,204,5,4,1.4,0,46,residential rubble
+RES_RUBBLE_3,E3,ruin,334,205,5,4,1.4,0,69,residential rubble
+RES_RUBBLE_4,E3,ruin,301,229,5,4,1.4,0,92,residential rubble
+NW_RUIN_1,A1,building,24,25,14,12,10,0,-5,northwest overrun ruin
+NW_RUIN_2,A1,building,50,32,16,12,15,0,6,northwest overrun ruin
+NW_RUIN_3,A1,building,28,68,15,18,12,0,0,northwest overrun ruin
+NW_RUIN_4,A1,building,52,104,14,16,9,0,-8,northwest overrun ruin
+NW_RUIN_5,A1,building,23,132,13,14,8,0,5,northwest overrun ruin
+NW_RUIN_6,A1,building,142,22,12,10,18,0,0,northwest overrun ruin
+ROUTE_BAR_0,C2,barrier,184.5,203,3.8,1,1.35,0,0,correct-route cover barricade
+ROUTE_BAR_1,C2,barrier,157.5,165,3.8,1,1.35,0,90,correct-route cover barricade
+ROUTE_BAR_2,C2,barrier,146,112,3.8,1,1.35,0,90,correct-route cover barricade
+ROUTE_BAR_3,C2,barrier,136,102,3.8,1,1.35,0,90,correct-route cover barricade
+ROUTE_BAR_4,C2,barrier,175,52,3.8,1,1.35,0,0,correct-route cover barricade
+ROUTE_BAR_5,C2,barrier,205,26,3.8,1,1.35,0,0,correct-route cover barricade
+GATE_SEAL_N_W,D1,rubble,102.5,20,205,6,6,0,0,rubble seal: north strip west of the gate lane
+GATE_SEAL_N_E,D1,rubble,291.5,20,137,6,6,0,0,rubble seal: north strip east of the gate lane
+FILL_A4_001,A4,building,8.73,210.21,12.25,16.08,24.2,0,0,dense city fill building
+FILL_F1_002,F1,building,350.41,52.55,15.31,14.34,7.9,0,0,dense city fill building
+FILL_A3_003,A3,building,8.12,148.41,14.08,11.55,11.3,0,0,dense city fill building
+FILL_A2_004,A2,building,10.69,89.58,14.69,18.34,25,0,0,dense city fill building
+FILL_A2_005,A2,building,9.28,69.24,16.95,15.62,14.7,0,0,dense city fill building
+FILL_A2_006,A2,building,10.47,110.3,15.2,12.68,23.2,0,0,dense city fill building
+FILL_D1_007,D1,building,211.18,51.93,12.28,10.8,16.5,0,0,dense city fill building
+FILL_A1_008,A1,building,8.35,49.26,14.02,18.22,24.9,0,0,dense city fill building
+FILL_D2_009,D2,building,231.79,70.43,13.51,12.05,17.5,0,0,dense city fill building
+FILL_F2_010,F2,building,351.12,71.69,15.03,16.11,8.8,0,0,dense city fill building
+FILL_A4_011,A4,building,9.11,192.44,13.71,11.24,16.4,0,0,dense city fill building
+FILL_A3_012,A3,building,31.66,166.3,14.55,12.32,6.9,0,0,dense city fill building
+FILL_A3_013,A3,building,30.63,149.05,11.92,11.02,7.3,0,0,dense city fill building
+FILL_A3_014,A3,building,47.77,131.94,12.96,14.88,11.8,0,0,dense city fill building
+FILL_A3_015,A3,building,8.48,169.25,12.5,12.06,7.2,0,0,dense city fill building
+FILL_A2_016,A2,building,46.82,70.57,13.42,15.99,17.1,0,0,dense city fill building
+FILL_D3_017,D3,building,230.32,174.4,17.62,11.06,12.3,0,0,dense city fill building
+FILL_B2_018,B2,building,97.55,66.81,11.54,9.78,39.5,0,0,dense city fill building
+FILL_B3_019,B3,building,112.16,141.36,10.41,8.41,12.8,0,0,dense city fill building
+FILL_B3_020,B3,building,80.08,139.63,8.48,8.5,6.6,0,0,dense city fill building
+FILL_A4_021,A4,building,36.74,188.95,13.14,9.39,16.5,0,0,dense city fill building
+FILL_A1_022,A1,building,22.17,50.28,12.4,9.81,12.2,0,0,dense city fill building
+FILL_A3_023,A3,building,8.72,127.61,9.31,8.63,12.4,0,0,dense city fill building
+FILL_F1_024,F1,building,352.73,36.84,10.24,12.51,8.3,0,0,dense city fill building
+FILL_F2_025,F2,building,352.11,98.46,12.5,11.51,7.4,0,0,dense city fill building
+FILL_F3_026,F3,building,352.72,172.56,12.12,10.96,12.7,0,0,dense city fill building
+FILL_F4_027,F4,building,352.38,202.12,10.69,10.96,18.3,0,0,dense city fill building
+FILL_D4_028,D4,building,217.16,187.86,12.85,13.29,9.6,0,0,dense city fill building
+FILL_F4_029,F4,building,354.09,189.41,10.31,9.6,12.6,0,0,dense city fill building
+FILL_B3_030,B3,building,69.43,140.62,10.35,10.06,8.6,0,0,dense city fill building
+FILL_F4_031,F4,building,351.93,217.77,11.83,13.75,13.7,0,0,dense city fill building
+FILL_B4_032,B4,building,115.59,196.66,7.91,9.28,27.3,0,0,dense city fill building
+FILL_A4_033,A4,building,6.59,233.72,10.47,7.26,21.3,0,0,dense city fill building
+FILL_A4_034,A4,building,30.46,235.18,10.57,8.24,23.7,0,0,dense city fill building
+FILL_D1_035,D1,building,200.24,53.96,6.34,6.01,11,0,0,dense city fill building
+FILL_A4_036,A4,building,29.66,198.46,10.85,8.69,28.4,0,0,dense city fill building
+FILL_F3_037,F3,building,353.44,148.8,10.03,9.3,15.8,0,0,dense city fill building
+FILL_D1_038,D1,building,220.7,42.27,8.27,6.08,8.1,0,0,dense city fill building
+FILL_B4_039,B4,building,78.72,234.56,8.08,7.36,12.1,0,0,dense city fill building
+FILL_C1_040,C1,building,161.74,41.12,10.22,9.86,28.1,0,0,dense city fill building
+FILL_F3_041,F3,building,353.55,125.56,7.18,9.8,13.2,0,0,dense city fill building
+FILL_C1_042,C1,building,161.64,30.4,10.67,9.25,39.6,0,0,dense city fill building
+FILL_A3_043,A3,building,43.31,160.54,8.7,7.81,10.8,0,0,dense city fill building
+FILL_D1_044,D1,building,211.39,39.76,8.82,6.09,8.5,0,0,dense city fill building
+FILL_B4_045,B4,building,114.29,234.25,10.83,8.3,22.3,0,0,dense city fill building
+FILL_D1_046,D1,building,200.28,42.64,6.11,7.24,11,0,0,dense city fill building
+FILL_D1_047,D1,building,222.24,52.82,7.21,6.05,10.6,0,0,dense city fill building
+FILL_E2_048,E2,building,281.33,91.02,8.14,9.26,12.3,0,0,dense city fill building
+FILL_F3_049,F3,building,353.86,162.05,8.35,8.47,10.4,0,0,dense city fill building
+FILL_A3_050,A3,building,51.09,162.15,6.05,7.51,9.2,0,0,dense city fill building
+FILL_B2_051,B2,building,66.77,66.73,8.97,7.39,40.5,0,0,dense city fill building
+FILL_E3_052,E3,building,294.61,174.62,7.74,9.94,15.7,0,0,dense city fill building
+FILL_F4_053,F4,building,305.22,197.97,10.34,10.1,14.5,0,0,dense city fill building
+FILL_A4_054,A4,building,30.36,210.44,8.86,10.08,16.5,0,0,dense city fill building
+FILL_B2_055,B2,building,102.95,101.89,7.9,10.67,19.6,0,0,dense city fill building
+FILL_F2_056,F2,building,353.52,113.98,10.77,9.51,11.5,0,0,dense city fill building
+FILL_B2_057,B2,building,90.13,102.95,10.08,8.79,19,0,0,dense city fill building
+FILL_A1_058,A1,building,7.67,30.94,7.53,7.59,19.9,0,0,dense city fill building
+FILL_B3_059,B3,building,68.25,161.94,7.44,9.53,7.9,0,0,dense city fill building
+FILL_C4_060,C4,building,126.12,234.7,10.02,7.4,17.1,0,0,dense city fill building
+FILL_E4_061,E4,building,247.42,234.91,8.53,7.75,20,0,0,dense city fill building
+FILL_B3_062,B3,building,114.38,159.76,8.14,6.18,10.8,0,0,dense city fill building
+FILL_E2_063,E2,building,281.74,102.72,10.24,9.06,9,0,0,dense city fill building
+FILL_F3_064,F3,building,342.7,150.27,9.68,10.84,10,0,0,dense city fill building
+FILL_A3_065,A3,building,6.14,138.77,7.35,7.25,11.7,0,0,dense city fill building
+FILL_E4_066,E4,building,295.71,204.66,8.29,7.79,13.2,0,0,dense city fill building
+FILL_E4_067,E4,building,265.85,234.98,8.29,8.57,9.6,0,0,dense city fill building
+FILL_B4_068,B4,building,64.68,233.59,8.24,6.3,18.3,0,0,dense city fill building
+FILL_A1_069,A1,building,46.27,54.28,7.37,7.84,20.6,0,0,dense city fill building
+FILL_A4_070,A4,building,55.61,233.97,8.09,7.02,17.9,0,0,dense city fill building
+FILL_C4_071,C4,building,144.61,195.01,8.54,8.69,24.3,0,0,dense city fill building
+FILL_A4_072,A4,building,45.4,234.99,7.47,8.32,20.6,0,0,dense city fill building
+FILL_F2_073,F2,building,355.03,85.23,7.33,8.33,9.7,0,0,dense city fill building
+FILL_D4_074,D4,building,196.26,184.8,6.08,6.75,19,0,0,dense city fill building
+FILL_F3_075,F3,building,335.29,175.82,9.05,7.31,18.2,0,0,dense city fill building
+FILL_B3_076,B3,building,103.28,136.44,5.57,6.32,7.1,0,0,dense city fill building
+FILL_F2_077,F2,building,345.38,85.28,8.64,8.18,8,0,0,dense city fill building
+FILL_A4_078,A4,building,16.1,233.85,7.45,6.81,22.9,0,0,dense city fill building
+FILL_F4_079,F4,building,314.56,235.17,7.02,8.14,9.1,0,0,dense city fill building
+FILL_F2_080,F2,building,334.59,94.64,7.81,7.97,11,0,0,dense city fill building
+FILL_B4_081,B4,building,74.81,215.13,7.74,9.12,26.9,0,0,dense city fill building
+FILL_E4_082,E4,building,274.89,234.73,8.23,6.12,11.8,0,0,dense city fill building
+FILL_E4_083,E4,building,293.5,235.54,6.35,7.47,20.4,0,0,dense city fill building
+FILL_B4_084,B4,building,113.79,213.98,6.54,7.51,16.9,0,0,dense city fill building
+FILL_D4_085,D4,building,235.95,203.12,7.92,6.09,15.4,0,0,dense city fill building
+FILL_A2_086,A2,building,44.47,83.8,6.22,6.57,25.1,0,0,dense city fill building
+FILL_A2_087,A2,building,24.79,103.69,8.94,6.8,27.9,0,0,dense city fill building
+FILL_B4_088,B4,building,104.94,233.52,7.84,6.74,17.5,0,0,dense city fill building
+FILL_A2_089,A2,building,25.48,84.41,6.58,7.07,13.9,0,0,dense city fill building
+FILL_A2_090,A2,building,24.05,93.69,7.85,6.14,21.7,0,0,dense city fill building
+FILL_B4_091,B4,building,104.48,216.19,8.64,7.31,15.1,0,0,dense city fill building
+FILL_D1_092,D1,building,225.59,33.35,5.58,6.48,10.8,0,0,dense city fill building
+FILL_D4_093,D4,building,225.38,206.08,9.03,7.36,12.5,0,0,dense city fill building
+FILL_B4_094,B4,building,86.54,233.68,6.29,7.02,14.8,0,0,dense city fill building
+FILL_B4_095,B4,building,74.11,195.94,6.15,7.61,29.2,0,0,dense city fill building
+FILL_E2_096,E2,building,255.16,73.68,7.68,7.31,9.4,0,0,dense city fill building
+FILL_D4_097,D4,building,224.03,234.99,7.46,7.04,17.1,0,0,dense city fill building
+FILL_A1_098,A1,building,-11.38,-3.82,15.04,14.29,53.8,0,0,skyline ring backdrop building
+FILL_F1_099,F1,building,349.44,-13.46,12.21,14.81,33.9,0,0,skyline ring backdrop building
+FILL_E4_100,E4,building,269.87,259.16,12.62,16.48,53.7,0,0,skyline ring backdrop building
+FILL_A3_101,A3,building,-12.88,174.81,17.26,13.24,48.1,0,0,skyline ring backdrop building
+FILL_F1_102,F1,building,331.41,-13.21,17.68,15.51,37.1,0,0,skyline ring backdrop building
+FILL_A2_103,A2,building,-11.16,76.49,12.12,19.86,42.2,0,0,skyline ring backdrop building
+FILL_D1_104,D1,building,186.39,-18.1,11.62,18.36,32.5,0,0,skyline ring backdrop building
+FILL_A1_105,A1,building,-12.43,37.71,14.7,16.61,42.6,0,0,skyline ring backdrop building
+FILL_B4_106,B4,building,118.15,255.56,11.23,18.94,52.3,0,0,skyline ring backdrop building
+FILL_D4_107,D4,building,225.25,258.41,17.9,12.19,61.5,0,0,skyline ring backdrop building
+FILL_E1_108,E1,building,286.68,-14.56,16.48,14.44,37.7,0,0,skyline ring backdrop building
+FILL_D1_109,D1,building,203.98,-17.55,19.86,13.36,34,0,0,skyline ring backdrop building
+FILL_F3_110,F3,building,375.9,177.09,19.19,11.93,45.9,0,0,skyline ring backdrop building
+FILL_E4_111,E4,building,288.39,256.15,13.5,19.78,49.8,0,0,skyline ring backdrop building
+FILL_C1_112,C1,building,121.44,-13.82,15.83,15.58,32.4,0,0,skyline ring backdrop building
+FILL_F4_113,F4,building,352.87,257.1,17.05,19.28,28.9,0,0,skyline ring backdrop building
+FILL_D1_114,D1,building,228.44,-16.87,17.68,14.62,40.4,0,0,skyline ring backdrop building
+FILL_A4_115,A4,building,-16.36,213.76,14.7,15.99,55,0,0,skyline ring backdrop building
+FILL_F4_116,F4,building,376.52,235.64,17.1,17.46,53.4,0,0,skyline ring backdrop building
+FILL_A1_117,A1,building,14.76,-15.67,14.19,14.29,31.6,0,0,skyline ring backdrop building
+FILL_F2_118,F2,building,376.02,113.72,18.86,14.01,42.5,0,0,skyline ring backdrop building
+FILL_A4_119,A4,building,-16.13,237.13,14.7,15.26,29.8,0,0,skyline ring backdrop building
+FILL_F3_120,F3,building,376.47,153.53,13.77,17.22,43.5,0,0,skyline ring backdrop building
+FILL_A4_121,A4,building,-14.42,195.98,16.78,17.93,43.1,0,0,skyline ring backdrop building
+FILL_C4_122,C4,building,140.84,256.51,13.63,18.78,56,0,0,skyline ring backdrop building
+FILL_F1_123,F1,building,376.32,18.66,16.26,14.86,32.4,0,0,skyline ring backdrop building
+FILL_C1_124,C1,building,163.94,-16.97,14.53,17.07,52.5,0,0,skyline ring backdrop building
+FILL_B1_125,B1,building,78.55,-17.48,18.23,18.31,44.5,0,0,skyline ring backdrop building
+FILL_A2_126,A2,building,-14.83,117.18,14.34,15.47,46.8,0,0,skyline ring backdrop building
+FILL_F3_127,F3,building,373.57,135.8,11.98,13.71,31.6,0,0,skyline ring backdrop building
+FILL_A1_128,A1,building,-13.24,14.44,13.79,15.69,25.5,0,0,skyline ring backdrop building
+FILL_A3_129,A3,building,-16.6,137.05,15.64,19.35,52.1,0,0,skyline ring backdrop building
+FILL_F4_130,F4,building,307.21,255.64,13.73,16.37,27.3,0,0,skyline ring backdrop building
+FILL_E4_131,E4,building,249.26,260.63,16.35,15.91,56.7,0,0,skyline ring backdrop building
+FILL_B4_132,B4,building,99.12,258.72,11.57,15.15,51.7,0,0,skyline ring backdrop building
+FILL_B1_133,B1,building,101.63,-13.58,17.61,18.19,38,0,0,skyline ring backdrop building
+FILL_C1_134,C1,building,143.34,-14.71,13.67,14.06,55.4,0,0,skyline ring backdrop building
+FILL_A4_135,A4,building,-4.66,257.82,12.66,16.59,42.5,0,0,skyline ring backdrop building
+FILL_F4_136,F4,building,374.06,193.87,13.25,16.39,43.6,0,0,skyline ring backdrop building
+FILL_A2_137,A2,building,-14.53,98.61,13.22,11.05,58.2,0,0,skyline ring backdrop building

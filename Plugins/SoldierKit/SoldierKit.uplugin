@@ -1,0 +1,3 @@
+{ "FileVersion": 3, "FriendlyName": "SoldierKit", "CanContainContent": true,
+  "Modules": [ { "Name": "SoldierKit", "Type": "Runtime", "LoadingPhase": "Default" } ],
+  "Plugins": [ { "Name": "EnhancedInput", "Enabled": true } ] }

@@ -1,0 +1,28 @@
+﻿Name,Id,Kind,ZoneX_M,ZoneZ_M,ZoneR_M,Mode,TimeS,ObjectiveId,ObjectivePhase,EventName,Cond,RepeatS,Speaker,Text
+H1,H1,zone,180,222,12,exit,0,,,,none,,VANCE,Move. WASD and stay on me. The only clean line runs north then WEST of the plaza.
+H2,H2,zone,180,196,10,enter,0,,,,none,,VANCE,C is crouch. Crouch cuts your noise from 10 meters to 3. Practice before the open ground.
+H3,H3,event,0,0,0,enter,0,,,first_sprint,none,0,MAYA,Shift is sprint. Fast but loud. 28 meters loud. Sprint only when unseen.
+H4,H4,event,0,0,0,enter,0,,,low_stamina,none,30,COACH,Stamina under 25 percent. Ease off or you go EXHAUSTED and loud.
+H5,H5,event,0,0,0,enter,0,,,first_hidden,none,0,VANCE,You are HIDDEN. Cover blinds them from 18 meters down to 5. Stay low.
+H6,H6,event,0,0,0,enter,0,,,loud,none,10,MAYA,You are LOUD. C to crouch and break line of sight. Now.
+H7,H7,zone,142,72,14,enter,0,,,,none,,ROOK,Commercial canyon. The breaker is at the north end. One alarm brings the whole yard.
+H8,H8,objective,0,0,0,enter,0,reach_plaza,started,,none,0,COACH,Objective one. M pulses the next target. Follow the marker not the crowd.
+H9,H9,zone,285,185,20,enter,0,,,,none,,ELENA,Residential glass everywhere. Treat every pane as a 110 meter dinner bell.
+H10,H10,event,0,0,0,enter,0,,,trap_glass,none,20,ELENA,Glass tripped. Do not fight it. Run or hide until they lose you.
+H11,H11,zone,164,172,14,enter,0,,,,none,,VANCE,Plaza rim. Cut WEST here not east. LMB answers at 90 meters. R loads 12.
+H12,H12,event,0,0,0,enter,0,,,weapon_empty,none,15,ROOK,Empty click. R reloads. Do it behind cover. Never in the open.
+H13,H13,zone,179,46,15,enter,0,,,,none,,MAYA,River approach causeway. Hold the line while the lock cycles. Do not tunnel vision.
+H14,H14,zone,142,112,14,enter,0,,,open,none,15,ROOK,Canyon. Uncovered. 1.5 second rule. Cover to cover. No sightseeing.
+H15,H15,zone,276,168,6,enter,0,,,,none,,ELENA,Tripwire. E disarms it. Or C and slide under. Your hands. Your call.
+H16,H16,zone,300,105,12,enter,0,,,,none,,MAYA,Crane yard. 0.6 seconds of Shift or bait it with noise. Do not stroll.
+H17,H17,zone,100,85,10,enter,0,,,,none,,ROOK,Collapse slab. 0.35 seconds. Watch the wall beams. Then go.
+H18,H18,event,0,0,0,enter,0,,,companion_down,none,0,VANCE,We lost one. Mourn later. Push for the west plaza shelter. It heals who is left.
+H19,H19,zone,153,157,12,enter,0,,,,none,,MAYA,Plaza shelter. Checkpoint. Catch your breath. This is the one safe room before the river.
+H20,H20,objective,0,0,0,enter,0,activate_alarm,completed,,none,0,VANCE,Siren live. The river gate is cycling. Do not fight the yard. MOVE.
+H21_START,H21_START,sector,180,222,20,enter,0,,,,none,,COACH,Crash Site. The basement is safe; the city outside is not.
+H21_SUBWAY,H21_SUBWAY,sector,85,178,22,enter,0,,,,none,,COACH,Subway Network. Dead-end tunnels. The exit is not down there.
+H21_PLAZA,H21_PLAZA,sector,185,110,25,enter,0,,,,none,,COACH,Open Plaza and Stadium. High exposure. The escape line runs WEST of the oval.
+H21_INDUSTRIAL,H21_INDUSTRIAL,sector,300,82,20,enter,0,,,,none,,COACH,Industrial Warehouse Maze. Dead ends. The exit is not out east.
+H21_RESIDENTIAL,H21_RESIDENTIAL,sector,285,190,20,enter,0,,,,none,,COACH,Residential Ruins. Infested dead ends. Turn around.
+H21_RIVER,H21_RIVER,sector,216,16,20,enter,0,,,,none,,COACH,River Gate. The only exit. Hold then run.
+H22,H22,event,0,0,0,enter,0,,,player_died,none,-1,COACH,You died. Read the cause. Learn the telegraph. Bestiary updated.

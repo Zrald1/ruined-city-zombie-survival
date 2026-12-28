@@ -1,0 +1,8 @@
+id,district,home_cx,home_cz,wander_r,count,notes
+HORDE_NW_RUINS,A1,35,35,18,4,northwest overrun horde / dead-end guard
+HORDE_SUBWAY,B3,80,178,20,4,subway and sewer tunnel pack
+HORDE_COMMERCIAL,C1,105,85,18,7,commercial skyscraper ruin pack (guards the main canyon)
+HORDE_PLAZA,D2,185,110,25,14,open plaza and stadium horde - high exposure + kill objective
+HORDE_INDUSTRIAL,E1,300,82,20,4,industrial warehouse maze pack
+HORDE_RESIDENTIAL,E3,285,190,20,4,residential apartment ruin pack
+HORDE_SE_NEST,F4,330,220,18,3,southeast zombie horde nest / infested zone

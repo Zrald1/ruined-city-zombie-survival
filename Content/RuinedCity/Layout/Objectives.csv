@@ -1,0 +1,7 @@
+id,label,district,cx,cz,interact_r,prereq,effect
+OBJ1,OBJ 1: Reach Plaza South Gate,C2,180,173,4.8,none,opens the single correct escape route (west rim)
+OBJ2,OBJ 2: Cross to the Plaza West Rim,C2,164,165,4.8,OBJ1,plaza west crossing exposure
+OBJ3,OBJ 3: Commercial Canyon Breaker,C2,142,104,4.8,OBJ2,opens river-gate causeway; alarm ring
+CHECKPOINT,Checkpoint: West Plaza Shelter,C2,153,157,6.2,OBJ2,save squad/inventory; heal; one respawn
+OBJ4,OBJ 4: Hold River-Gate Causeway,D1,179,45,4.8,OBJ3,final wave; fortified gate unlocks
+EXIT,Exit: Fortified River Gate,D1,216,12,5.5,OBJ4,win summary -> evacuation

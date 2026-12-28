@@ -1,0 +1,8 @@
+id,type,name,district,cx,cz,r,params
+TRAP_COLLAPSE,collapse,Collapsing Skyscraper Floor,C1,100,85,3.4,delay_s=0.35; damage=999; slab_m=4x4; counter=solid wall beams or perimeter ledge
+TRAP_GLASS,glass,Broken Glass Apartment Alarm,E3,285,185,4.0,cd_s=3.5; trigger=moving AND NOT crouching; ring_m=110; counter=crouch around shards or 0.5x crawl
+TRAP_GAS,gas,Industrial Gas Pocket,E1,292,72,6.5,det_s=0.1; trigger=pistol fire within r+3 (9.5 m) OR flare OR sprint sparks; kill_m=18; damage=999; counter=holster weapons and crouch along tank rim
+TRAP_ELECTRIC,electric,Electrified Sewer Channel,B3,85,175,6.8,pulse_s=2.5; kill_hot_m=5.6; damage=999; residual_dps=40; counter=time pulses or hop stones
+TRAP_SNIPER,sniper,Collapsed Highway Sniper,D3,270,135,8.5,exposure_s=1.5; decay_x=1.5; trigger=uncovered; laser_sweep_m=5; damage=999 + echo pull; counter=sprint cover-to-cover behind jersey barriers
+TRAP_TRIPWIRE,tripwire,Residential Tripwire Bomb,E3,276,168,3.0,prompt_m=4.2; kill_standing_m=2.2; blast_m=10; ring_m=100; damage=999; disarm=[E] within 4.2 m OR crouch under y<0.7 m
+TRAP_CRANE,crane,Falling Warehouse Crane,E1,300,105,4.2,screech_s=0.6; pad_m=6x10; damage=999 in drop box; aftermath=blocks lane; counter=sprint through on cue or bait then vault over

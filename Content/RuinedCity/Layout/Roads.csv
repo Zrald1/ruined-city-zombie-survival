@@ -1,0 +1,62 @@
+id,axis,center_c,width,from_c,to_c,cx,cz,length,rot_deg,notes
+MAIN_START_N,H,197.5,8,180,180,180,197.5,49,90,"correct route - crash site north, plaza west rim"
+MAIN_PLAZA_W_S,H,173,8,164,180,172,173,16,-180,correct route - south plaza west jog
+MAIN_PLAZA_W_N,H,167,8,164,164,164,167,12,90,correct route - west plaza link north
+MAIN_COM_LINK,H,161,8,142,164,153,161,22,-180,correct route - commercial south link
+MAIN_COM_CANYON,H,113,8,142,142,142,113,96,90,correct route - commercial skyscraper canyon
+MAIN_COM_EXIT,H,64,8,142,179,160.5,64,37.05,3.09,correct route - commercial north exit
+MAIN_RIVER_APPROACH,H,46.5,8,179,179,179,46.5,33,90,correct route - river approach
+MAIN_RIVER_BEND,H,30,8,179,216,197.5,30,37,-0,correct route - river bend
+MAIN_RIVER_GATE,H,21,8,216,216,216,21,18,90,correct route - fortified river gate
+EAST_STREET_1,H,199,9,180,205,192.5,199,25,-0,side street - south plaza jog (former east route)
+EAST_STREET_2,H,179.5,9,205,205,205,179.5,39,90,side street - plaza east rim (former east route)
+EAST_STREET_3,H,152.5,8,205,220,212.5,152.5,21.21,45,side street - stadium southeast (former east route)
+EAST_STREET_4,H,135,8,220,250,235,135,36.06,33.69,side street - stadium east (former east route)
+EAST_STREET_5,H,115,8,250,270,260,115,28.28,45,side street - east rim to warehouse entry
+EAST_STREET_6,H,85,9,270,270,270,85,40,90,side street - warehouse maze spine
+EAST_STREET_7,H,60,8,245,270,257.5,60,26.93,158.2,side street - warehouse exit
+EAST_STREET_8,H,48.5,8,232,245,238.5,48.5,18.38,135,side street - bends to the NE nest frontage
+PLAZA_NS,H,110,7,185,185,185,110,104,-90,open plaza north-south crossing
+PLAZA_EW,H,110,7,137,233,185,110,96,-0,open plaza east-west crossing
+PLAZA_SOUTH_LINK,H,176,7,150,205,177.5,176,55,-0,south plaza link
+PLAZA_WEST_LINK,H,154,7,150,150,150,154,44,-90,west plaza link
+PLAZA_NW_LINK,H,107,7,150,150,150,107,50,-90,commercial-to-plaza link
+PLAZA_NORTH_LINK,H,82,6,150,185,167.5,82,35,-0,plaza northwest spur
+COM_V_W,H,83,6,80,80,80,83,94,-90,commercial west canyon
+COM_V_E,H,83,6,120,120,120,83,94,-90,commercial east canyon
+COM_H_N,H,55,6,56,150,103,55,94,-0,commercial north street
+COM_H_M,H,92,6,56,150,103,92,94,-0,commercial middle street
+COM_H_S,H,126,6,56,150,103,126,94,-0,commercial south street
+SUB_H_1,H,150,5,38,150,94,150,112,-0,subway tunnel north
+SUB_H_2,H,178,5,38,150,94,178,112,-0,subway tunnel middle
+SUB_H_3,H,206,5,38,140,89,206,102,-0,subway tunnel south
+SUB_V_W,H,180,5,60,60,60,180,88,-90,subway west connector
+SUB_V_M,H,180,5,95,95,95,180,88,-90,subway middle connector
+SUB_V_E,H,180,5,130,130,130,180,88,-90,subway east connector
+SUB_DEAD_W,H,178,5,20,38,29,178,18,-0,subway west dead end
+SUB_DEAD_S,H,230,5,95,95,95,230,12,-90,sewer south dead end
+IND_H_N,H,48,6,240,340,290,48,100,-0,industrial north lane
+IND_H_M,H,82,6,240,340,290,82,100,-0,industrial middle lane
+IND_H_S,H,118,6,235,345,290,118,110,-0,industrial south lane
+IND_V_E,H,83,6,300,300,300,83,90,-90,industrial east spine
+IND_V_FAR,H,88,6,325,325,325,88,80,-90,industrial far-east dead end
+IND_DEAD_NE,H,30,5,300,340,320,30,40,-0,northeast horde dead end
+EAST_NEST_DEAD,H,30,6,256,300,278,30,44,-180,northeast zombie nest dead end
+HWY_SERVICE_W,H,158,6,210,252,231,158,42,-0,overpass west service road
+HWY_SERVICE_E,H,138,6,252,345,298.5,138,93,-0,overpass east service road
+RES_H_N,H,162,6,232,345,288.5,162,113,-0,residential north lane
+RES_H_M,H,188,6,232,345,288.5,188,113,-0,residential middle lane
+RES_H_S,H,216,6,232,345,288.5,216,113,-0,residential south lane
+RES_V_W,H,190,6,250,250,250,190,80,-90,residential west spine
+RES_V_M,H,190,6,285,285,285,190,80,-90,residential middle spine
+RES_V_E,H,190,6,320,320,320,190,80,-90,residential east spine
+RES_DEAD_SE,H,230,5,320,345,332.5,230,25,-0,southeast horde nest dead end
+NW_H_N,H,35,6,20,155,87.5,35,135,-0,northwest overrun street
+NW_H_S,H,115,6,20,155,87.5,115,135,-0,northwest lower street
+NW_V_W,H,80,6,35,35,35,80,120,-90,northwest west dead end
+NW_V_E,H,76,5,145,145,145,76,112,-90,commercial edge dead end
+WEST_DEAD,H,187.5,5,20,20,20,187.5,75,-90,west perimeter dead end
+SOUTH_LOOP,H,226,6,20,160,90,226,140,-0,southwest overrun loop
+SOUTH_ARTERIAL,H,226,7,160,345,252.5,226,185,-0,southern arterial
+START_WEST_SPUR,H,214,6,140,180,160,214,40,-0,crash site west spur
+START_EAST_SPUR,H,214,6,180,232,206,214,52,-0,crash site east spur
