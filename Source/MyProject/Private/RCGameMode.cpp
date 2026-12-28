@@ -12,6 +12,7 @@
 #include "RCCheckpointTrigger.h"
 #include "RCSaveSubsystem.h"
 #include "RCGameAudio.h"
+#include "RCDayNightCycle.h"
 #include "RCTrapBase.h"
 #include "RCTripwireTrap.h"
 #include "RCGlassTrap.h"
@@ -53,152 +54,27 @@ void ARCGameMode::StartPlay()
 	{
 		Audio->StartAmbience();
 	}
-	SpawnDaylight();
+	SpawnDayNightCycle();
 	SpawnRunManagers();
 	SpawnCheckpointTriggers();
 	SpawnTraps();
 	UE_LOG(LogRC, Log, TEXT("Ruined City run started."));
 }
 
-void ARCGameMode::SpawnDaylight()
+void ARCGameMode::SpawnDayNightCycle()
 {
 	UWorld* World = GetWorld();
-	if (!World)
+	if (World == nullptr)
 	{
 		return;
 	}
-
-	const FVector Center = ARCObjectiveManager::LayoutMetersToWorld(180.0f, 120.0f);
-	// Sun: retune a level-placed directional light too, so a dark map still
-	// gets forced to day.
-	ADirectionalLight* Sun = Cast<ADirectionalLight>(
-		UGameplayStatics::GetActorOfClass(this, ADirectionalLight::StaticClass()));
-	if (!Sun)
+	// Progress-driven sunset/moonrise: drives RC_Sun_Afternoon / RC_SkyLight /
+	// RC_PostProcess / RC_Fog_Haze + a runtime moon from player progress.
+	if (UGameplayStatics::GetActorOfClass(this, ARCDayNightCycle::StaticClass()) == nullptr)
 	{
-		Sun = World->SpawnActor<ADirectionalLight>(
-			Center + FVector(0.0f, 0.0f, 12000.0f), FRotator(-52.0f, -125.0f, 0.0f));
-	}
-	if (Sun && Sun->GetLightComponent())
-	{
-		// Intensity is physical lux in UE5 — ~100k lux is noon sun.
-		Sun->GetLightComponent()->SetIntensity(100000.0f);
-		Sun->GetLightComponent()->SetLightColor(FLinearColor(1.0f, 0.96f, 0.88f));
-		Sun->GetLightComponent()->SetCastShadows(true);
-		Sun->Tags.Add(TEXT("RC_Sun"));
-	}
-
-	// Procedural blue sky + skylight ambient so the background is daylight.
-	if (UGameplayStatics::GetActorOfClass(this, ASkyAtmosphere::StaticClass()) == nullptr)
-	{
-		World->SpawnActor<ASkyAtmosphere>(FVector::ZeroVector, FRotator::ZeroRotator);
-	}
-	if (UGameplayStatics::GetActorOfClass(this, ASkyLight::StaticClass()) == nullptr)
-	{
-		World->SpawnActor<ASkyLight>(Center + FVector(0.0f, 0.0f, 2000.0f),
-			FRotator::ZeroRotator);
+		World->SpawnActor<ARCDayNightCycle>();
 	}
 }
-
-#if 0 // Night rig: kept for re-enable — moon mesh, craters, glow.
-	const FVector MoonLocation = Center + FVector(-9000.0f, -6500.0f, 14500.0f);
-	const FVector ToCity = (Center - MoonLocation).GetSafeNormal();
-	const float MoonRadiusCm = 350.0f;
-	AActor* MoonActor = World->SpawnActor<AActor>(MoonLocation, FRotator::ZeroRotator);
-	if (!MoonActor)
-	{
-		return;
-	}
-	MoonActor->Tags.Add(TEXT("RC_Moon"));
-	UStaticMeshComponent* MoonMesh = NewObject<UStaticMeshComponent>(MoonActor, TEXT("MoonMesh"));
-	if (!MoonMesh)
-	{
-		MoonActor->Destroy();
-		return;
-	}
-	MoonActor->SetRootComponent(MoonMesh);
-	MoonMesh->RegisterComponent();
-	if (UStaticMesh* Sphere = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere")))
-	{
-		MoonMesh->SetStaticMesh(Sphere);
-	}
-	UMaterialInterface* MoonMaterial = LoadObject<UMaterialInterface>(nullptr,
-		TEXT("/Engine/ArtTools/RenderToTexture/Materials/Debug/M_Emissive_Color.M_Emissive_Color"));
-	if (!MoonMaterial)
-	{
-		MoonMaterial = LoadObject<UMaterialInterface>(nullptr,
-			TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
-	}
-	if (MoonMaterial)
-	{
-		MoonMesh->SetMaterial(0, MoonMaterial);
-	}
-	if (UMaterialInstanceDynamic* MoonMID = MoonMesh->CreateAndSetMaterialInstanceDynamic(0))
-	{
-		const FLinearColor MoonColor(0.58f, 0.74f, 1.0f, 1.0f);
-		MoonMID->SetVectorParameterValue(TEXT("Color"), MoonColor);
-		MoonMID->SetVectorParameterValue(TEXT("EmissiveColor"), MoonColor);
-		MoonMID->SetScalarParameterValue(TEXT("EmissiveStrength"), 5.0f);
-	}
-	MoonMesh->SetWorldScale3D(FVector(MoonRadiusCm * 2.0f / 100.0f));
-	MoonMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	MoonMesh->SetCastShadow(false);
-	MoonMesh->SetVisibility(true);
-
-	const FVector Right = FVector::CrossProduct(FVector::UpVector, ToCity).GetSafeNormal();
-	const FVector Up = FVector::CrossProduct(ToCity, Right).GetSafeNormal();
-	const FRotator CraterRot = FQuat::FindBetweenNormals(FVector::UpVector, ToCity).Rotator();
-	struct FMoonCrater { float X; float Y; float SX; float SY; float SZ; };
-	const FMoonCrater Craters[] = {
-		{ -95.0f,  75.0f, 58.0f, 40.0f, 10.0f },
-		{  70.0f,  35.0f, 42.0f, 32.0f,  9.0f },
-		{  20.0f, -85.0f, 72.0f, 46.0f, 11.0f },
-		{ 125.0f, -55.0f, 28.0f, 22.0f,  7.0f }
-	};
-	for (int32 Index = 0; Index < UE_ARRAY_COUNT(Craters); ++Index)
-	{
-		const FMoonCrater& C = Craters[Index];
-		UStaticMeshComponent* Crater = NewObject<UStaticMeshComponent>(MoonActor,
-			*FString::Printf(TEXT("MoonCrater%d"), Index));
-		if (!Crater)
-		{
-			continue;
-		}
-		Crater->SetupAttachment(MoonMesh);
-		Crater->RegisterComponent();
-		if (UStaticMesh* Sphere = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere")))
-		{
-			Crater->SetStaticMesh(Sphere);
-		}
-		if (MoonMaterial)
-		{
-			Crater->SetMaterial(0, MoonMaterial);
-		}
-		if (UMaterialInstanceDynamic* CraterMID = Crater->CreateAndSetMaterialInstanceDynamic(0))
-		{
-			const FLinearColor CraterColor(0.055f, 0.085f, 0.16f, 1.0f);
-			CraterMID->SetVectorParameterValue(TEXT("Color"), CraterColor);
-			CraterMID->SetVectorParameterValue(TEXT("EmissiveColor"), CraterColor);
-			CraterMID->SetScalarParameterValue(TEXT("EmissiveStrength"), 0.35f);
-		}
-		Crater->SetWorldLocation(MoonLocation + ToCity * (MoonRadiusCm * 0.97f) + Right * C.X + Up * C.Y);
-		Crater->SetWorldRotation(CraterRot);
-		Crater->SetWorldScale3D(FVector(C.SX, C.SY, C.SZ));
-		Crater->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-		Crater->SetCastShadow(false);
-	}
-
-	if (UPointLightComponent* MoonGlow = NewObject<UPointLightComponent>(MoonActor, TEXT("MoonGlow")))
-	{
-		MoonGlow->SetupAttachment(MoonMesh);
-		MoonGlow->RegisterComponent();
-		MoonGlow->SetWorldLocation(MoonLocation + ToCity * (MoonRadiusCm * 1.15f));
-		MoonGlow->SetIntensity(450000.0f);
-		MoonGlow->SetAttenuationRadius(22000.0f);
-		MoonGlow->SetSourceRadius(MoonRadiusCm);
-		MoonGlow->SetLightColor(FLinearColor(0.48f, 0.64f, 1.0f));
-		MoonGlow->SetCastShadows(false);
-	}
-#endif
 
 void ARCGameMode::SpawnRunManagers()
 {

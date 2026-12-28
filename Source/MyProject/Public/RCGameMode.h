@@ -75,8 +75,9 @@ private:
 	float LoopRestartDelay = 2.4f;
 
 	/** S3: spawn the manager actors the level did not place. */
-	void SpawnDaylight();
 	void SpawnRunManagers();
+	/** Progress-driven sunset/moonrise director (RCDayNightCycle). */
+	void SpawnDayNightCycle();
 	/** S3: spawn the START_CRASH + PLAZA_SHELTER checkpoint triggers. */
 	void SpawnCheckpointTriggers();
 	/** S4: spawn the 7 Level-1 traps at the frozen coach-contract anchors. */

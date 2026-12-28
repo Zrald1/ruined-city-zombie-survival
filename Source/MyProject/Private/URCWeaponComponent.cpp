@@ -6,6 +6,7 @@
 #include "RCNoiseSubsystem.h"
 #include "RCNoiseTypes.h"
 #include "RCGameAudio.h"
+#include "RCDayNightCycle.h"
 #include "RC.h"
 
 #include "Camera/CameraComponent.h"
@@ -19,6 +20,7 @@
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Components/PointLightComponent.h"
+#include "Components/SpotLightComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/SkeletalMesh.h"
@@ -57,36 +59,34 @@ void URCWeaponComponent::SetupViewmodel(UCameraComponent* Camera, USkeletalMeshC
 	}
 	ViewCam = Camera;
 	bUseExternalFPSViewmodel = false;
-	// Rifle loop: imported sfx_rifle_loop is slot 0; the synthesized laser burst
-	// stays as fallback when the audio import has not run.
-	ShotSounds[0] = Cast<USoundBase>(StaticLoadObject(USoundBase::StaticClass(), nullptr,
-		TEXT("/Game/RuinedCity/Audio/sfx_rifle_loop.sfx_rifle_loop")));
-	if (ShotSounds[0] != nullptr)
+	// Gunfire is per-burst one-shot playback: the burst is the atomic audible
+	// fire event, so each executed burst spawns an independent one-shot with
+	// random pitch instead of driving a looping component (the old loop had a
+	// dead gap baked into its tail and could silently stop mid-hold).
+	static const TCHAR* const ShotAssetPaths[] = {
+		TEXT("/Game/RuinedCity/Audio/sfx_shot_1.sfx_shot_1"),
+		TEXT("/Game/RuinedCity/Audio/sfx_shot_2.sfx_shot_2"),
+		TEXT("/Game/RuinedCity/Audio/sfx_shot_3.sfx_shot_3"),
+	};
+	for (const TCHAR* Path : ShotAssetPaths)
 	{
-		UE_LOG(LogRC, Log, TEXT("WeaponViewmodel: fire loop = sfx_rifle_loop (%s)"), *ShotSounds[0]->GetName());
+		if (USoundBase* Shot = Cast<USoundBase>(StaticLoadObject(USoundBase::StaticClass(), nullptr, Path)))
+		{
+			ShotVariants.Add(Shot);
+		}
+	}
+	if (ShotVariants.Num() > 0)
+	{
+		UE_LOG(LogRC, Log, TEXT("WeaponViewmodel: gunfire = %d per-shot variants (sfx_shot_*)"),
+			ShotVariants.Num());
 	}
 	else
 	{
-		ShotSounds[0] = Cast<USoundBase>(StaticLoadObject(USoundBase::StaticClass(), nullptr,
+		// Synthesized burst overlap fallback until the shot assets are imported.
+		ShotFallback = Cast<USoundBase>(StaticLoadObject(USoundBase::StaticClass(), nullptr,
 			TEXT("/Game/RuinedCity/Weapons/LaserRifle/AudioSynth/rc_laser_burst.rc_laser_burst")));
-		UE_LOG(LogRC, Warning, TEXT("WeaponViewmodel: sfx_rifle_loop missing; fire loop falls back to rc_laser_burst"));
-	}
-	ShotSounds[1] = Cast<USoundBase>(StaticLoadObject(USoundBase::StaticClass(), nullptr,
-		TEXT("/Game/RuinedCity/Weapons/LaserRifle/Audio/Rapid_burst_of_three__1-1798094751911.Rapid_burst_of_three__1-1798094751911")));
-	// Looping burst audio lives in an audio component: Play() on press, FadeOut
-	// on release, so the sound length equals the trigger-hold duration.
-	if (USoundWave* Wave = Cast<USoundWave>(ShotSounds[0] ? ShotSounds[0] : ShotSounds[1]))
-	{
-		Wave->bLooping = true;
-	}
-	FireAudio = UGameplayStatics::CreateSound2D(Owner, ShotSounds[0] ? ShotSounds[0] : ShotSounds[1]);
-	if (FireAudio)
-	{
-		// CreateSound2D auto-plays once AND marks the component bAutoDestroy:
-		// after the first stop it self-destructs, which silently killed every
-		// later Play() (the "no sound after reload" bug). Keep it persistent.
-		FireAudio->bAutoDestroy = false;
-		FireAudio->Stop();
+		UE_LOG(LogRC, Warning,
+			TEXT("WeaponViewmodel: sfx_shot_* missing; gunfire falls back to rc_laser_burst"));
 	}
 
 	RifleMesh = NewObject<UStaticMeshComponent>(Owner, TEXT("LaserRifleVM"));
@@ -259,6 +259,48 @@ void URCWeaponComponent::SetupViewmodel(UCameraComponent* Camera, USkeletalMeshC
 	MuzzleLight->SetupAttachment(Camera);
 	Owner->AddInstanceComponent(MuzzleLight);
 	MuzzleLight->RegisterComponent();
+
+	// Gun-mounted flashlight. Same runtime creation/attach pattern as
+	// MuzzleLight (attached to the camera so the beam always follows the aim
+	// direction), but a movable, shadow-casting spot light. It is parked a
+	// little ahead of the eye so the cone starts in front of the first-person
+	// arms/rifle and cannot self-illuminate them into glare.
+	// Order matters: attach + RegisterComponent FIRST, then configure, so the
+	// component is live when its properties change (and Mobility is set before
+	// registration, which is what the renderer requires for a dynamic light).
+	WeaponLight = NewObject<USpotLightComponent>(Owner, TEXT("WeaponFlashlight"));
+	WeaponLight->SetMobility(EComponentMobility::Movable);
+	WeaponLight->SetupAttachment(Camera);
+	Owner->AddInstanceComponent(WeaponLight);
+	WeaponLight->RegisterComponent();
+	WeaponLight->SetRelativeLocationAndRotation(WeaponLightOffset, FRotator::ZeroRotator);
+	WeaponLight->SetAttenuationRadius(WeaponLightRangeM * 100.0f);
+	WeaponLight->SetOuterConeAngle(WeaponLightOuterConeDeg);
+	WeaponLight->SetInnerConeAngle(FMath::Min(WeaponLightInnerConeDeg, WeaponLightOuterConeDeg));
+	WeaponLight->SetIntensity(WeaponLightIntensityCd);
+	WeaponLight->SetLightColor(WeaponLightColor);
+	WeaponLight->SetCastShadows(true);
+	WeaponLight->SetVisibility(false); // OFF at spawn; auto-on at night, F overrides
+	WeaponLight->SetIntensity(0.0f);   // idle state: dark until enabled
+	bWeaponLightOn = false;
+	UE_LOG(LogRC, Log,
+		TEXT("WeaponFlashlight: created registered=%d mobility=%d radius=%.0f inner=%.1f outer=%.1f cd=%.0f offset=%s"),
+		WeaponLight->IsRegistered() ? 1 : 0, (int32)WeaponLight->Mobility,
+		WeaponLight->AttenuationRadius, WeaponLight->InnerConeAngle, WeaponLight->OuterConeAngle,
+		WeaponLightIntensityCd, *WeaponLightOffset.ToString());
+
+	// Visible weapon-light body on the rifle viewmodel. Attached to whichever
+	// rifle mesh is actually visible: the external FPSPack skeletal rifle, or
+	// the static-mesh fallback rifle. Component-space (no bone socket) so the
+	// offset is in the rifle's own frame and independent of animation/scale.
+	USceneComponent* FlashlightParent = (bUseExternalFPSViewmodel && ExternalRifleMesh)
+		? static_cast<USceneComponent*>(ExternalRifleMesh.Get())
+		: static_cast<USceneComponent*>(RifleMesh.Get());
+	if (FlashlightParent)
+	{
+		SetupFlashlightMesh(FlashlightParent, NAME_None,
+			FlashlightMeshOffset, FlashlightMeshRotation, FlashlightMeshScale);
+	}
 
 	// Opt-in automated visual verification used by command-line test runs only:
 	// after the idle pose settles, make room in the magazine and start the real
@@ -499,11 +541,37 @@ void URCWeaponComponent::TryFire()
 	FireCooldown = FireInterval;
 	ExecuteShot(Burst);
 	PlayFireAnim();
+	// ExecuteShot spawns the burst's gunshot one-shot itself, so every real
+	// burst is audible regardless of ammo state.
 	// Occasional fire line: the bank's own cooldown + chance roll gate it.
 	if (URCGameAudio* Audio = URCGameAudio::Get(GetWorld()))
 	{
 		Audio->Play2D(FName(TEXT("vo_fire")), 1.0f, 0.03f);
 	}
+}
+
+void URCWeaponComponent::PlayShotSound()
+{
+	USoundBase* Sound = nullptr;
+	if (ShotVariants.Num() > 0)
+	{
+		// Round-robin so consecutive bursts never repeat the same sample.
+		const int32 Index = NextShotVariant % ShotVariants.Num();
+		NextShotVariant = (Index + 1) % ShotVariants.Num();
+		Sound = ShotVariants[Index];
+	}
+	else
+	{
+		Sound = ShotFallback;
+	}
+	if (Sound == nullptr)
+	{
+		return;
+	}
+	// One independent one-shot per executed burst (auto-destroy is correct
+	// here). +/-6% pitch jitter keeps the repeated shot from sounding stamped.
+	const float Pitch = FMath::FRandRange(0.94f, 1.06f);
+	UGameplayStatics::SpawnSound2D(GetWorld(), Sound, 0.9f, Pitch);
 }
 
 bool URCWeaponComponent::IsFireAnimActive() const
@@ -677,6 +745,167 @@ void URCWeaponComponent::SetFireHeld(bool bHeld)
 	}
 }
 
+void URCWeaponComponent::ToggleWeaponLight()
+{
+	SetWeaponLightEnabled(!bWeaponLightOn);
+}
+
+void URCWeaponComponent::SetWeaponLightEnabled(bool bEnabled)
+{
+	if (bEnabled == bWeaponLightOn)
+	{
+		return; // no-op: never log or re-trigger the flicker for a same-state call
+	}
+	ApplyWeaponLightState(bEnabled, TEXT("manual(F)"));
+}
+
+void URCWeaponComponent::ApplyWeaponLightState(bool bEnabled, const TCHAR* Reason)
+{
+	bWeaponLightOn = bEnabled;
+	if (WeaponLight)
+	{
+		WeaponLight->SetVisibility(bEnabled);
+	}
+	// Turn-ON: arm the flicker-in timeline (it ends at full intensity).
+	// Turn-OFF: instant, no flicker (the light simply goes dark).
+	if (bEnabled)
+	{
+		WeaponLightFlickerLeft = FMath::Max(0.0f, FlashlightFlickerSeconds);
+		if (WeaponLightFlickerLeft <= 0.0f && WeaponLight)
+		{
+			WeaponLight->SetIntensity(WeaponLightIntensityCd);
+		}
+	}
+	else
+	{
+		WeaponLightFlickerLeft = 0.0f;
+		if (WeaponLight)
+		{
+			WeaponLight->SetIntensity(0.0f);
+		}
+	}
+	// One line per transition (never per tick): state + everything needed to
+	// tell "logic ran but the light is dead" from "logic never ran".
+	UE_LOG(LogRC, Log,
+		TEXT("WeaponFlashlight: %s -> %s (%s) valid=%d registered=%d vis=%d intensity=%.0f mobility=%d"),
+		bEnabled ? TEXT("OFF") : TEXT("ON"), bEnabled ? TEXT("ON") : TEXT("OFF"), Reason,
+		WeaponLight ? 1 : 0,
+		(WeaponLight && WeaponLight->IsRegistered()) ? 1 : 0,
+		(WeaponLight && WeaponLight->IsVisible()) ? 1 : 0,
+		WeaponLight ? WeaponLight->Intensity : 0.0f,
+		WeaponLight ? (int32)WeaponLight->Mobility : -1);
+	// Click cue on every real state change (2D, so it reads as the player's own
+	// switch); missing wave is a silent no-op inside the bank.
+	if (URCGameAudio* Audio = URCGameAudio::Get(GetWorld()))
+	{
+		Audio->Play2D(FName(TEXT("sfx_flashlight_click")), 0.8f, 0.04f);
+	}
+}
+
+void URCWeaponComponent::UpdateWeaponLight(float DeltaTime)
+{
+	// Only the locally controlled player has a viewmodel + light; AI clones
+	// (same component class) have no WeaponLight and must not log or click.
+	if (!WeaponLight)
+	{
+		return;
+	}
+	// ---- 1. Day/night auto switching with hysteresis ----
+	// The day-night director is one actor in the world; look it up lazily and
+	// only re-touch it when the player actually crosses a threshold. Inside the
+	// 0.35..0.50 band nothing is forced, so the F override sticks there.
+	// Off at spawn is guaranteed: progress starts at 0 (bright day).
+	if (UWorld* World = GetWorld())
+	{
+		if (!DayNightCycle.IsValid())
+		{
+			for (TActorIterator<ARCDayNightCycle> It(World); It; ++It)
+			{
+				DayNightCycle = *It;
+				break;
+			}
+		}
+		if (const ARCDayNightCycle* Cycle = DayNightCycle.Get())
+		{
+			const float Progress = Cycle->GetProgress();
+			if (!FMath::IsNearlyEqual(Progress, LastNightProgress, 0.0001f))
+			{
+				LastNightProgress = Progress;
+				if (Progress >= FlashlightAutoOnProgress && !bWeaponLightOn)
+				{
+					ApplyWeaponLightState(true, TEXT("auto:night"));
+				}
+				else if (Progress <= FlashlightAutoOffProgress && bWeaponLightOn)
+				{
+					ApplyWeaponLightState(false, TEXT("auto:day"));
+				}
+			}
+		}
+	}
+
+	// ---- 2. Turn-ON flicker-in (only while the timeline is running) ----
+	if (WeaponLightFlickerLeft > 0.0f)
+	{
+		WeaponLightFlickerLeft = FMath::Max(0.0f, WeaponLightFlickerLeft - DeltaTime);
+		if (WeaponLight)
+		{
+			const float Duration = FMath::Max(0.01f, FlashlightFlickerSeconds);
+			const float T = 1.0f - FMath::Clamp(WeaponLightFlickerLeft / Duration, 0.0f, 1.0f);
+			// Four quick pulses settling to full: dark -> flash -> dip -> flash
+			// -> dip -> steady. Reads as a bulb filament striking on.
+			float Scale;
+			if (T < 0.18f)      { Scale = 0.85f; }
+			else if (T < 0.40f) { Scale = 0.15f; }
+			else if (T < 0.60f) { Scale = 1.0f; }
+			else if (T < 0.76f) { Scale = 0.40f; }
+			else                { Scale = FMath::Lerp(0.40f, 1.0f, (T - 0.76f) / 0.24f); }
+			WeaponLight->SetIntensity(WeaponLightIntensityCd * Scale);
+			if (WeaponLightFlickerLeft <= 0.0f)
+			{
+				WeaponLight->SetIntensity(WeaponLightIntensityCd);
+			}
+		}
+	}
+}
+
+void URCWeaponComponent::SetupFlashlightMesh(USceneComponent* ParentRifle,
+	FName ParentBone, const FVector& LocalOffset, const FRotator& LocalRotation, float Scale)
+{
+	AActor* Owner = GetOwner();
+	if (!Owner || !ParentRifle || FlashlightMesh)
+	{
+		return;
+	}
+	// CC0 source asset imported by Content/Python/import_flashlight_mesh.py:
+	// real-world metres, +Z forward, 4 x 6 x 10 cm. Optional: when the asset
+	// has not been imported yet we log once and the viewmodel is untouched.
+	UStaticMesh* MeshAsset = Cast<UStaticMesh>(StaticLoadObject(UStaticMesh::StaticClass(),
+		nullptr, TEXT("/Game/RuinedCity/Weapons/SM_FlashlightAttachment.SM_FlashlightAttachment")));
+	if (!MeshAsset)
+	{
+		UE_LOG(LogRC, Warning,
+			TEXT("WeaponFlashlight: SM_FlashlightAttachment missing - visible weapon-light body skipped (light still works)"));
+		return;
+	}
+	FlashlightMesh = NewObject<UStaticMeshComponent>(Owner, TEXT("WeaponFlashlightMesh"));
+	FlashlightMesh->SetStaticMesh(MeshAsset);
+	FlashlightMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	FlashlightMesh->SetGenerateOverlapEvents(false);
+	// Owner-see like the rest of the viewmodel; it may cast a shadow.
+	FlashlightMesh->SetOnlyOwnerSee(true);
+	FlashlightMesh->FirstPersonPrimitiveType = EFirstPersonPrimitiveType::FirstPerson;
+	FlashlightMesh->SetCastShadow(true);
+	FlashlightMesh->SetupAttachment(ParentRifle, ParentBone);
+	Owner->AddInstanceComponent(FlashlightMesh);
+	FlashlightMesh->RegisterComponent();
+	FlashlightMesh->SetRelativeLocationAndRotation(LocalOffset, LocalRotation);
+	FlashlightMesh->SetRelativeScale3D(FVector(Scale));
+	UE_LOG(LogRC, Log,
+		TEXT("WeaponFlashlight: body mesh attached parent=%s bone=%s offset=%s rot=%s scale=%.2f"),
+		*ParentRifle->GetName(), ParentBone.IsNone() ? TEXT("<component>") : *ParentBone.ToString(),
+		*LocalOffset.ToString(), *LocalRotation.ToString(), Scale);
+}
+
 void URCWeaponComponent::ExecuteShot(int32 BurstRounds)
 {
 	AActor* Owner = GetOwner();
@@ -685,6 +914,10 @@ void URCWeaponComponent::ExecuteShot(int32 BurstRounds)
 	{
 		return;
 	}
+	// Gunfire audio: one one-shot per executed burst on the exact frame the
+	// shot happens, so the sound can never lag the tracer nor stop while
+	// rounds are still firing.
+	PlayShotSound();
 	const FVector Start = ViewCam->GetComponentLocation();
 	FCollisionQueryParams QParams(SCENE_QUERY_STAT(RCWeaponShot), false, Owner);
 	FCollisionObjectQueryParams ObjParams(ECC_Pawn);
@@ -918,23 +1151,13 @@ void URCWeaponComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	{
 		bAiming = false;
 	}
-	// Held trigger: keep bursting; audio runs only while actually firing.
+	// Held trigger: keep bursting (each burst plays its own shot cue).
 	if (bFireHeld)
 	{
 		TryFire();
 	}
-	if (FireAudio)
-	{
-		const bool bShouldSound = bFireHeld && !bMeleeOnly && !bReloading && RoundsInMag > 0;
-		if (bShouldSound && !FireAudio->IsPlaying())
-		{
-			FireAudio->Play(0.0f);
-		}
-		else if (!bShouldSound && FireAudio->IsPlaying())
-		{
-			FireAudio->FadeOut(0.10f, 0.0f);
-		}
-	}
+	// Gunfire audio is per-burst one-shot playback inside ExecuteShot; there is
+	// no per-frame fire audio state to drive here.
 	// ADS transition: 0->1 blends rifle pose and camera FOV into the scope.
 	AimAlpha = FMath::Clamp(AimAlpha + (bAiming ? 1.0f : -1.0f) * DeltaTime * 6.0f, 0.0f, 1.0f);
 	if (ViewCam)
@@ -943,7 +1166,9 @@ void URCWeaponComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	}
 	UpdateViewmodel(DeltaTime);
 
-
+	// Weapon flashlight: day/night auto switching + flicker-in. Cheap: one
+	// nearly-equal float compare and nothing else while the flicker is idle.
+	UpdateWeaponLight(DeltaTime);
 }
 
 UStaticMeshComponent* URCWeaponComponent::AttachRifleToBody(USkinnedMeshComponent* Body,

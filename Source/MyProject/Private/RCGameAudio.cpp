@@ -7,6 +7,8 @@
 
 #include "Components/AudioComponent.h"
 #include "Engine/World.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundWave.h"
@@ -20,6 +22,20 @@ namespace
 	// Global caps for the horde: one growl and one impact cue per gap.
 	constexpr double ZombieGrowlGap = 0.9;
 	constexpr double ZombieImpactGap = 0.35;
+
+	// ---- Zombie vocal audibility window (cm) ----
+	// Design: a zombie growl is a SPOT sound, not a city-wide ambience. Full
+	// volume inside 5 m, inverse-law falloff over the next 20 m, and nothing at
+	// all beyond 25 m (the distance gate below is the hard edge; the attenuation
+	// curve makes the last few metres fade out rather than cut).
+	constexpr float ZombieVocalInnerRadiusCm = 500.0f;   // 5 m full-volume zone
+	constexpr float ZombieVocalFalloffCm = 2000.0f;      // 5 m -> 25 m falloff
+	constexpr float ZombieVocalAudibleRangeCm = ZombieVocalInnerRadiusCm + ZombieVocalFalloffCm; // 25 m
+	// Groan chance ramp inside the band: full chance within 10 m, decaying to
+	// ZombieGroanFarChance at the 25 m edge, so the shared growl slot almost
+	// always goes to the zombie the player can actually hear up close.
+	constexpr float ZombieGroanFullChanceRangeCm = 1000.0f;
+	constexpr float ZombieGroanFarChance = 0.15f;
 
 	// Cue ids as plain strings (FName made lazily so no static-init ordering risk).
 	const TCHAR* const CueVoiceHurt = TEXT("vo_hurt");
@@ -35,6 +51,7 @@ namespace
 	const TCHAR* const CueSfxBite = TEXT("sfx_bite");
 	const TCHAR* const CueSfxStep = TEXT("sfx_step");
 	const TCHAR* const CueSfxRifleLoop = TEXT("sfx_rifle_loop");
+	const TCHAR* const CueSfxFlashlightClick = TEXT("sfx_flashlight_click");
 	const TCHAR* const CueAmbLop = TEXT("amb_city_loop");
 
 	// Zombie vocal sample names per cue kind; returns the variant count.
@@ -129,6 +146,9 @@ void URCGameAudio::Initialize(FSubsystemCollectionBase& Collection)
 	Cue(CueSfxBite, { TEXT("sfx_bite") }, 0.6, 1.0f);
 	Cue(CueSfxStep, { TEXT("sfx_step_1"), TEXT("sfx_step_2"), TEXT("sfx_step_3") }, 0.12, 1.0f);
 	Cue(CueSfxRifleLoop, { TEXT("sfx_rifle_loop") }, 0.0, 1.0f);
+	// Weapon-light switch click: short cooldown so a fast double-toggle still
+	// clicks both times but a repeated call in one frame does not stack.
+	Cue(CueSfxFlashlightClick, { TEXT("sfx_flashlight_click") }, 0.05, 1.0f);
 	Cue(CueAmbLop, { TEXT("amb_city_loop") }, 0.0, 1.0f);
 
 	int32 Loaded = 0;
@@ -199,29 +219,103 @@ bool URCGameAudio::Play2D(FName Cue, float Volume, float PitchJitter)
 	return true;
 }
 
+float URCGameAudio::GetZombieAudibleRangeCm()
+{
+	return ZombieVocalAudibleRangeCm;
+}
+
+bool URCGameAudio::GetListenerLocation(const UWorld* World, FVector& OutLocation)
+{
+	if (World == nullptr)
+	{
+		return false;
+	}
+	// Camera view point is what the player actually hears through.
+	if (const APlayerController* PC = World->GetFirstPlayerController())
+	{
+		FVector ViewLocation = FVector::ZeroVector;
+		FRotator ViewRotation = FRotator::ZeroRotator;
+		PC->GetPlayerViewPoint(ViewLocation, ViewRotation);
+		if (!ViewLocation.IsNearlyZero())
+		{
+			OutLocation = ViewLocation;
+			return true;
+		}
+		// A controller without a view (pre-possession / editor preview) reports
+		// the origin; fall back to the pawn body so the gate still has a node.
+		if (const APawn* Pawn = PC->GetPawn())
+		{
+			OutLocation = Pawn->GetActorLocation();
+			return true;
+		}
+	}
+	return false;
+}
+
 USoundAttenuation* URCGameAudio::GetZombieAttenuation()
 {
 	if (ZombieAttenuation != nullptr)
 	{
 		return ZombieAttenuation;
 	}
-	// Runtime attenuation asset: full volume within 4 m, gone by ~56 m.
+	// Runtime attenuation asset: full volume within 5 m, inverse falloff over
+	// the next 20 m, effectively silent at 25 m (GetZombieAudibleRangeCm()).
+	// Linear falloff is for big background beds and stays loud most of its
+	// range; inverse suits a spot sound that must be loud up close and gone
+	// just past the next street.
 	ZombieAttenuation = NewObject<USoundAttenuation>(this, TEXT("RCZombieAttenuation"));
 	if (ZombieAttenuation != nullptr)
 	{
 		FSoundAttenuationSettings& S = ZombieAttenuation->Attenuation;
 		S.bAttenuate = true;
 		S.bSpatialize = true;
-		S.DistanceAlgorithm = EAttenuationDistanceModel::Linear;
+		S.DistanceAlgorithm = EAttenuationDistanceModel::Inverse;
 		S.AttenuationShape = EAttenuationShape::Sphere;
-		S.AttenuationShapeExtents = FVector(400.0f, 0.0f, 0.0f);
-		S.FalloffDistance = 5200.0f;
+		S.AttenuationShapeExtents = FVector(ZombieVocalInnerRadiusCm, 0.0f, 0.0f);
+		S.FalloffDistance = ZombieVocalFalloffCm;
 	}
 	return ZombieAttenuation;
 }
 
 bool URCGameAudio::PlayZombieVocal(EZombieSoundKind Kind, const FVector& Location)
 {
+	const TCHAR* Names[2] = { nullptr, nullptr };
+	const int32 Count = ZombieAssetNames(Kind, Names);
+	if (Count <= 0)
+	{
+		return false;
+	}
+
+	// ---- Distance gate (BEFORE any shared slot is consumed) ----
+	// A zombie outside the audible band must not burn the one global growl or
+	// impact slot: otherwise a zombie 50 m away can be the single vocal the
+	// player hears while the one 4 m behind them is starved by the cap.
+	// No listener (editor/offline): fail open and play as asked.
+	FVector Listener = FVector::ZeroVector;
+	if (GetListenerLocation(GetWorld(), Listener))
+	{
+		const float DistanceCm = static_cast<float>(FVector::Dist(Location, Listener));
+		if (DistanceCm > ZombieVocalAudibleRangeCm)
+		{
+			return false; // Too far to hear: no slot, no playback, no fallback.
+		}
+		// Nearest-wins fairness: inside the band a close groan keeps its full
+		// chance while a far one fades out, so the shared slot overwhelmingly
+		// goes to the zombie the player can actually hear.
+		if (Kind == EZombieSoundKind::Groan)
+		{
+			const float Falloff = FMath::Clamp(
+				(DistanceCm - ZombieGroanFullChanceRangeCm) /
+				FMath::Max(1.0f, ZombieVocalAudibleRangeCm - ZombieGroanFullChanceRangeCm),
+				0.0f, 1.0f);
+			const float Chance = FMath::Lerp(1.0f, ZombieGroanFarChance, Falloff);
+			if (Chance < 1.0f && FMath::FRand() > Chance)
+			{
+				return false; // Dropped quietly: also leaves the slot free.
+			}
+		}
+	}
+
 	const double Time = Now();
 	// Global caps: the horde shares one growl and one impact slot.
 	if (Kind == EZombieSoundKind::Groan)
@@ -241,12 +335,6 @@ bool URCGameAudio::PlayZombieVocal(EZombieSoundKind Kind, const FVector& Locatio
 		NextZombieImpactTime = Time + ZombieImpactGap;
 	}
 
-	const TCHAR* Names[2] = { nullptr, nullptr };
-	const int32 Count = ZombieAssetNames(Kind, Names);
-	if (Count <= 0)
-	{
-		return false;
-	}
 	USoundWave* Wave = LoadWave(Names[FMath::RandRange(0, Count - 1)]);
 	if (Wave == nullptr)
 	{

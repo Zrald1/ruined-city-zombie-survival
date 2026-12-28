@@ -1,4 +1,4 @@
-"""import_ruined_audio.py -- import the 27 Ruined City WAV cues as SoundWave assets.
+"""import_ruined_audio.py -- import the 30 Ruined City WAV cues as SoundWave assets.
 
 Runs in the pythonscript commandlet (works headless with -nullrhi):
 
@@ -34,10 +34,12 @@ SOUNDS = [
     "vo_death_1",
     # effects
     "sfx_rifle_loop",
+    "sfx_shot_1", "sfx_shot_2", "sfx_shot_3",
     "sfx_reload",
     "sfx_dry",
     "sfx_step_1", "sfx_step_2", "sfx_step_3",
     "sfx_bite",
+    "sfx_flashlight_click",
     "sfx_zombie_growl_1", "sfx_zombie_growl_2",
     "sfx_zombie_attack",
     "sfx_zombie_death",
@@ -61,8 +63,40 @@ def asset_path(name):
     return "%s/%s" % (DEST, name)
 
 
+def force_inline_loading(wave):
+    """Keep the short cues fully decoded in memory.
+
+    Streamed SoundWaves are only prefetched shortly before playback, which adds
+    audible start latency to one-shots (and to the first gunshot loop start).
+    The enum moved around between engine versions, so resolve it defensively;
+    a miss is a warning, never a failed import.
+    """
+    enum = getattr(unreal, "SoundWaveLoadingBehavior", None)
+    if enum is None:
+        log("SoundWaveLoadingBehavior enum not exposed; leaving loading behavior default")
+        return
+    for value_name in ("FORCE_INLINE", "ForceInline"):
+        value = getattr(enum, value_name, None)
+        if value is None:
+            continue
+        try:
+            wave.set_editor_property("loading_behavior", value)
+            if wave.get_editor_property("loading_behavior") != value:
+                log("loading_behavior did not stick (ignored)")
+        except Exception as exc:  # noqa: BLE001 - purely an optimisation
+            log("could not set loading_behavior (ignored): %s" % exc)
+        return
+    log("SoundWaveLoadingBehavior.FORCE_INLINE missing; leaving loading behavior default")
+
+
 def source_path(name):
-    return os.path.join(SRC_DIR, name + ".wav")
+    """Top-level SourceAssets/RuinedCity/Audio/<name>.wav, with a fallback to
+    Audio/originals/ (the ElevenLabs CLI output folder) for cues that have not
+    been promoted to the top level yet, e.g. sfx_flashlight_click."""
+    primary = os.path.join(SRC_DIR, name + ".wav")
+    if os.path.isfile(primary):
+        return primary
+    return os.path.join(SRC_DIR, "originals", name + ".wav")
 
 
 def import_one(name, source):
@@ -101,6 +135,8 @@ def main():
             raise RuntimeError("could not set looping on %s: %s" % (name, exc))
         if bool(wave.get_editor_property("looping")) != loop:
             raise RuntimeError("looping flag did not stick on %s" % name)
+        # Short cues: load fully into memory instead of streaming from disk.
+        force_inline_loading(wave)
         if not unreal.EditorAssetLibrary.save_asset(asset_path(name), False):
             raise RuntimeError("could not save %s" % asset_path(name))
         imported.append({

@@ -20,6 +20,8 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/PoseableMeshComponent.h"
+#include "Components/SphereComponent.h"
+#include "NavigationSystem.h"
 #include "Animation/AnimationAsset.h"
 #include "Engine/DamageEvents.h"
 #include "Engine/SkeletalMesh.h"
@@ -38,7 +40,34 @@ ARCZombieCharacter::ARCZombieCharacter()
 	PrimaryActorTick.bCanEverTick = true;
 
 	// Body: 34 cm radius capsule, 176 cm tall (matches RCPlayerCharacter).
-	GetCapsuleComponent()->InitCapsuleSize(34.0f, 88.0f);
+	// Shape per kind comes from GetKindCapsuleSize (SetKind applies it).
+	float CapsuleRadius = 34.0f;
+	float CapsuleHalfHeight = 88.0f;
+	GetKindCapsuleSize(EZombieKind::Walker, CapsuleRadius, CapsuleHalfHeight);
+	GetCapsuleComponent()->InitCapsuleSize(CapsuleRadius, CapsuleHalfHeight);
+
+	// Movement integrity: the body capsule MUST block world geometry, so
+	// CharacterMovement's swept moves can never pass a wall. Stated explicitly
+	// (the Pawn profile already does this) so a Blueprint override cannot
+	// silently drop it.
+	GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_WorldStatic, ECR_Block);
+	GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_WorldDynamic, ECR_Block);
+
+	// Wolf-only head blocker: a vertical capsule cannot cover a horizontal
+	// quadruped's snout, so the head gets its own WorldStatic blocker sphere.
+	// Query-only, no overlap events, ignores pawns/visibility, never touches nav.
+	HeadBlocker = CreateDefaultSubobject<USphereComponent>(TEXT("WolfHeadBlocker"));
+	HeadBlocker->SetupAttachment(GetCapsuleComponent());
+	HeadBlocker->InitSphereRadius(WolfHeadBlockerRadiusCm);
+	HeadBlocker->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	HeadBlocker->SetCollisionObjectType(ECC_WorldDynamic);
+	HeadBlocker->SetCollisionResponseToAllChannels(ECR_Ignore);
+	HeadBlocker->SetCollisionResponseToChannel(ECC_WorldStatic, ECR_Block);
+	HeadBlocker->SetGenerateOverlapEvents(false);
+	HeadBlocker->SetCanEverAffectNavigation(false);
+	HeadBlocker->SetRelativeLocation(FVector(WolfHeadBlockerForwardCm, 0.0f, WolfHeadBlockerUpCm));
+	// Off until SetKind says the pawn is a wolf.
+	HeadBlocker->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 
 	// AI-driven: no controller yaw, face movement direction instead.
 	bUseControllerRotationPitch = false;
@@ -86,6 +115,7 @@ void ARCZombieCharacter::BeginPlay()
 	// Sync HP to the placed kind and speeds to the CSV-tuned balance data.
 	SetKind(ZombieKind);
 	ApplyLocomotionSpeed(ERCZombieGait::Wander);
+	UpdateHeadBlockerForKind();
 
 	// The swap var wins: re-apply in case a Blueprint changed it post-construct.
 	if (ZombieMesh != nullptr)
@@ -170,6 +200,32 @@ float ARCZombieCharacter::GetKindMaxHealth(EZombieKind Kind)
 	}
 }
 
+void ARCZombieCharacter::GetKindCapsuleSize(EZombieKind Kind, float& OutRadiusCm, float& OutHalfHeightCm)
+{
+	// Humanoids: 34 cm radius / 176 cm tall -- matches RCPlayerCharacter and the
+	// scaled mannequin torso (torso/head fully inside; hands may clip slightly,
+	// which is acceptable per the quadruped-collider trade-off).
+	// Wolf: horizontal quadruped. The capsule covers the BODY CORE only (34 cm
+	// radius keeps the 68 cm diameter comfortably inside the 1.5-2 m city
+	// doorways) and the low 55 cm half-height matches the shoulder profile.
+	// The head is covered by HeadBlocker, not by widening this capsule.
+	OutRadiusCm = 34.0f;
+	OutHalfHeightCm = (Kind == EZombieKind::Wolf) ? 55.0f : 88.0f;
+}
+
+void ARCZombieCharacter::UpdateHeadBlockerForKind()
+{
+	if (!HeadBlocker)
+	{
+		return;
+	}
+	const bool bWolf = (ZombieKind == EZombieKind::Wolf) && !bDead;
+	HeadBlocker->SetRelativeLocation(
+		FVector(WolfHeadBlockerForwardCm, 0.0f, WolfHeadBlockerUpCm));
+	HeadBlocker->SetCollisionEnabled(
+		bWolf ? ECollisionEnabled::QueryOnly : ECollisionEnabled::NoCollision);
+}
+
 void ARCZombieCharacter::SetKind(EZombieKind NewKind)
 {
 	ZombieKind = NewKind;
@@ -181,14 +237,114 @@ void ARCZombieCharacter::SetKind(EZombieKind NewKind)
 	}
 	if (UCapsuleComponent* Capsule = GetCapsuleComponent())
 	{
-		// Quadruped capsule: low shoulder-height profile; keeps the 34 cm
-		// radius so melee reach and nav steering stay consistent.
-		Capsule->SetCapsuleSize(34.0f, NewKind == EZombieKind::Wolf ? 55.0f : 88.0f);
+		float RadiusCm = 34.0f;
+		float HalfHeightCm = 88.0f;
+		GetKindCapsuleSize(NewKind, RadiusCm, HalfHeightCm);
+		Capsule->SetCapsuleSize(RadiusCm, HalfHeightCm);
 	}
+	UpdateHeadBlockerForKind();
 	if (HasActorBegunPlay())
 	{
 		SetupImportedZombieVisuals();
 	}
+}
+
+bool ARCZombieCharacter::ValidateSpawnLocation(UWorld* World, const FVector& CandidateUE,
+	EZombieKind Kind, FVector& OutValidatedLocation, const FString& LogKey)
+{
+	// Shared by every zombie spawn path (URCZombieSpawner scatter/home spawns and
+	// ARCSpawnDirector defense waves). Two independent gates, both required:
+	//   1. navmesh projection with a sane-delta rule (ProjectPointToNavigation
+	//      returns the CLOSEST navmesh point even for far-off input, so the raw
+	//      point is never trusted and a big jump means the raw point was
+	//      off-nav / inside geometry),
+	//   2. capsule overlap against WorldStatic using the kind's own capsule
+	//      size (the "don't spawn inside rocks" pattern).
+	// Nearby candidates are tried in a small ring before giving up.
+	float RadiusCm = 34.0f;
+	float HalfHeightCm = 88.0f;
+	GetKindCapsuleSize(Kind, RadiusCm, HalfHeightCm);
+
+	if (!World)
+	{
+		OutValidatedLocation = CandidateUE;
+		return false;
+	}
+
+	UNavigationSystemV1* NavSys = UNavigationSystemV1::GetCurrent(World);
+	const FVector Extent(300.0f, 300.0f, 300.0f);
+	// A projection that moves the point farther than this means the raw input
+	// was off-navmesh (inside/behind geometry) -> reject that candidate.
+	const float MaxNavDeltaCm = 150.0f;
+	// Vertical band for the nav projection: a hit from another storey is a
+	// rejection, not a snap.
+	const float MaxNavDeltaZCm = 200.0f;
+	// Ring of nearby fallbacks, in cm.
+	static const float RingOffsetsCm[] = { 0.0f, 60.0f, 120.0f, 200.0f, 320.0f };
+	const FCollisionShape Shape = FCollisionShape::MakeCapsule(RadiusCm, HalfHeightCm);
+
+	for (const float RingCm : RingOffsetsCm)
+	{
+		// Deterministic 8-direction ring so a rejected spot is nudged, not rerolled.
+		const int32 Directions = (RingCm <= 0.0f) ? 1 : 8;
+		for (int32 Dir = 0; Dir < Directions; ++Dir)
+		{
+			const float Angle = (2.0f * PI * (float)Dir) / (float)Directions;
+			const FVector Offset(FMath::Cos(Angle) * RingCm, FMath::Sin(Angle) * RingCm, 0.0f);
+			FVector Candidate = CandidateUE + Offset;
+
+			// Gate 1: navmesh projection with the sane-delta rule.
+			if (NavSys)
+			{
+				FNavLocation Projected;
+				if (!NavSys->ProjectPointToNavigation(Candidate + FVector(0.0f, 0.0f, 50.0f),
+					Projected, Extent))
+				{
+					continue; // No navmesh within the generous extent: reject.
+				}
+				if (FVector::Dist2D(Projected.Location, Candidate) > MaxNavDeltaCm)
+				{
+					continue; // Projection jumped far: raw point was off-nav.
+				}
+				// A projection from a different storey means the candidate is not
+				// standing where the navmesh is: reject rather than snap floors.
+				if (FMath::Abs(Projected.Location.Z - Candidate.Z) > MaxNavDeltaZCm)
+				{
+					continue;
+				}
+				// Consume XY only: the caller already lifted Candidate above its
+				// traced ground (spawn lift), and the navmesh Z would strip that
+				// lift and sink the capsule into the floor.
+				Candidate = FVector(Projected.Location.X, Projected.Location.Y, Candidate.Z);
+			}
+
+			// Gate 2: capsule overlap against blocking world-static geometry.
+			FCollisionQueryParams Params(FName(TEXT("RCZombieSpawnCheck")), false);
+			if (World->OverlapBlockingTestByChannel(Candidate, FQuat::Identity,
+				ECC_WorldStatic, Shape, Params))
+			{
+				continue; // Inside a wall/rock/floor: try the next candidate.
+			}
+			OutValidatedLocation = Candidate;
+			return true;
+		}
+	}
+
+	// Every candidate failed: the caller must skip this spawn. Logged once per
+	// horde/caller key so a bad row cannot flood the log every spawn tick.
+	if (!LogKey.IsEmpty())
+	{
+		static TSet<FString> LoggedFailureKeys;
+		if (!LoggedFailureKeys.Contains(LogKey))
+		{
+			LoggedFailureKeys.Add(LogKey);
+			UE_LOG(LogRC, Warning,
+				TEXT("ARCZombieCharacter: spawn validation failed for %s at %s (kind %d); spawn skipped (logged once)."),
+				*LogKey, *CandidateUE.ToString(), static_cast<int32>(Kind));
+		}
+	}
+	OutValidatedLocation = CandidateUE;
+	return false;
 }
 
 URCBalanceData* ARCZombieCharacter::GetBalance() const
@@ -404,6 +560,11 @@ void ARCZombieCharacter::Die(AController* Killer, AActor* DamageCauser, const FD
 	bDead = true;
 	StopAttack();
 	StopRetargetedRunVisuals();
+	// Corpse collapse setup: the body tips away from the killing blow and the
+	// collapse runs once, then freezes (see ApplyCorpsePose / SettleCorpse).
+	bCorpseSettled = false;
+	bCorpseFallsForward = false;
+	CorpseFallSide = 0.0f;
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(GroanHandle);
@@ -447,11 +608,33 @@ void ARCZombieCharacter::Die(AController* Killer, AActor* DamageCauser, const FD
 		}
 	}
 
-	// Ragdoll: capsule stops blocking, body simulates via its physics asset.
+	// Collapse direction for the procedural humanoid corpse: use the incoming
+	// blow to pick which way the body tips (backward by default, face-down when
+	// the shot came from behind), plus a deterministic side so no two corpses
+	// crumple identically.
+	if (bHasImpulse)
+	{
+		const FVector LocalPush = GetActorTransform().InverseTransformVectorNoScale(Impulse);
+		bCorpseFallsForward = LocalPush.X > 0.0f;
+		CorpseFallSide = LocalPush.Y >= 0.0f ? 1.0f : -1.0f;
+	}
+	else
+	{
+		CorpseFallSide = FMath::RandBool() ? 1.0f : -1.0f;
+	}
+
+	// Collision off: a corpse never blocks movement, never trips the player and
+	// never keeps the wolf head blocker live.
 	if (UCapsuleComponent* Capsule = GetCapsuleComponent())
 	{
 		Capsule->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		Capsule->SetCollisionResponseToAllChannels(ECR_Ignore);
+	}
+	// The wolf head blocker is a live-pawn wall guard only: a corpse must not
+	// keep blocking world geometry.
+	if (HeadBlocker)
+	{
+		HeadBlocker->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	}
 	if (bImportedVisualsReady)
 	{
@@ -493,6 +676,15 @@ void ARCZombieCharacter::Die(AController* Killer, AActor* DamageCauser, const FD
 						WolfMesh->AddWorldOffset(FVector(0.0f, 0.0f, -Sink));
 					}
 				}
+			}
+			// Freeze the wolf's animation state at the frame it died on: the
+			// corpse must never resume the looping run/idle clip (that is the
+			// quadruped equivalent of the arms-up frozen pose). When the mesh is
+			// not simulating physics the component can stop ticking entirely.
+			WolfMesh->SetPlayRate(0.0f);
+			if (WolfMesh->GetPhysicsAsset() == nullptr)
+			{
+				WolfMesh->SetComponentTickEnabled(false);
 			}
 			// Wolves render through AttackMeshes directly — hide the unused
 			// poseable duplicate so a frozen copy can't float beside the
@@ -607,6 +799,20 @@ void ARCZombieCharacter::ScheduleNextGroan()
 	World->GetTimerManager().SetTimer(GroanHandle, GroanDelegate, Delay, false);
 }
 
+bool ARCZombieCharacter::IsWithinAmbientGroanRange() const
+{
+	// Ambient groans are flavour, not a threat cue: a zombie the player cannot
+	// hear must not emit them at all (no delegate broadcast, no audio request).
+	// Checked by the zombie itself so a whole map of idle zombies stays silent
+	// instead of spending the shared growl slot and spamming requests.
+	FVector Listener = FVector::ZeroVector;
+	if (!URCGameAudio::GetListenerLocation(GetWorld(), Listener))
+	{
+		return true; // No listener yet (editor/preview): fail open.
+	}
+	return FVector::Dist(GetActorLocation(), Listener) <= URCGameAudio::GetZombieAudibleRangeCm();
+}
+
 void ARCZombieCharacter::HandleGroanTimer()
 {
 	GroanHandle.Invalidate();
@@ -614,7 +820,11 @@ void ARCZombieCharacter::HandleGroanTimer()
 	{
 		return;
 	}
-	EmitZombieSound(EZombieSoundKind::Groan);
+	// Idle groaning is only audible up close; far zombies skip silently.
+	if (IsWithinAmbientGroanRange())
+	{
+		EmitZombieSound(EZombieSoundKind::Groan);
+	}
 	ScheduleNextGroan(); // One-shot chain keeps intervals randomized.
 }
 

@@ -8,6 +8,7 @@
 
 class UStaticMeshComponent;
 class UPointLightComponent;
+class USpotLightComponent;
 class UMaterialInstanceDynamic;
 class UCameraComponent;
 class USoundBase;
@@ -61,6 +62,54 @@ public:
 	UPROPERTY(EditDefaultsOnly, Category = "RC|Weapon")
 	float BulletDamage = 15.0f;
 
+	// ---- Weapon flashlight tuning ----
+	/** Reach in metres (inverse-squared candela light; ~30 m of readable throw). */
+	UPROPERTY(EditDefaultsOnly, Category = "RC|Weapon|Flashlight", meta = (ClampMin = "1.0"))
+	float WeaponLightRangeM = 35.0f;
+	/** Full-brightness core of the beam (degrees, half-angle). Tight-ish throw. */
+	UPROPERTY(EditDefaultsOnly, Category = "RC|Weapon|Flashlight", meta = (ClampMin = "0.0", ClampMax = "89.0"))
+	float WeaponLightInnerConeDeg = 8.0f;
+	/** Outer penumbra edge (degrees, half-angle). ~18 deg gives a ~16 m pool at 25 m. */
+	UPROPERTY(EditDefaultsOnly, Category = "RC|Weapon|Flashlight", meta = (ClampMin = "0.0", ClampMax = "89.0"))
+	float WeaponLightOuterConeDeg = 18.0f;
+	/** Intensity in candela (UE local lights default to Candelas). The night
+	 *  cycle's moon is an ARTIFICIAL 120 lux (RCDayNightCycle::NightMoonLux),
+	 *  so the old 12000 cd value gave only 13 lux at 30 m - less than a ninth
+	 *  of the moon, i.e. invisible. 250000 cd gives ~278 lux at 30 m (~2.3x the
+	 *  moon: clearly readable street) and ~1000 lux at 15 m, while staying a
+	 *  sane value for a handheld/weapon light in physical terms. Tune here. */
+	UPROPERTY(EditDefaultsOnly, Category = "RC|Weapon|Flashlight", meta = (ClampMin = "0.0"))
+	float WeaponLightIntensityCd = 250000.0f;
+	/** Slightly warm-neutral white (~5000 K). */
+	UPROPERTY(EditDefaultsOnly, Category = "RC|Weapon|Flashlight")
+	FLinearColor WeaponLightColor = FLinearColor(1.0f, 0.97f, 0.90f);
+	/** Offset from the camera (cm): forward/right/slightly down, roughly at the
+	 *  rifle muzzle. Kept under 45 cm so the source can never leave the player
+	 *  capsule / dip into the floor when looking straight down (documented UE
+	 *  pitfall: a light source inside geometry winks out). It also starts the
+	 *  cone ahead of the first-person arms/rifle so the viewmodel is not lit. */
+	UPROPERTY(EditDefaultsOnly, Category = "RC|Weapon|Flashlight")
+	FVector WeaponLightOffset = FVector(40.0f, 8.0f, -6.0f);
+	/** Visible weapon-light body mesh (CC0 SM_FlashlightAttachment, real-world
+	 *  scale: 10 cm long along +X, 4x6 cm cross-section). Attached under the
+	 *  rifle viewmodel; missing asset = warning once, viewmodel unaffected. */
+	UPROPERTY(EditDefaultsOnly, Category = "RC|Weapon|Flashlight")
+	FVector FlashlightMeshOffset = FVector(0.0f, 20.0f, 3.5f);
+	UPROPERTY(EditDefaultsOnly, Category = "RC|Weapon|Flashlight")
+	FRotator FlashlightMeshRotation = FRotator(0.0f, 90.0f, 0.0f);
+	UPROPERTY(EditDefaultsOnly, Category = "RC|Weapon|Flashlight", meta = (ClampMin = "0.05"))
+	float FlashlightMeshScale = 1.0f;
+	/** Day-night progress at/above which the light switches itself ON, and
+	 *  at/below which it switches itself OFF (hysteresis band in between keeps
+	 *  it from flickering at the boundary; manual F still works inside it). */
+	UPROPERTY(EditDefaultsOnly, Category = "RC|Weapon|Flashlight")
+	float FlashlightAutoOnProgress = 0.5f;
+	UPROPERTY(EditDefaultsOnly, Category = "RC|Weapon|Flashlight")
+	float FlashlightAutoOffProgress = 0.35f;
+	/** Duration of the turn-ON flicker-in (seconds); 0 disables the flicker. */
+	UPROPERTY(EditDefaultsOnly, Category = "RC|Weapon|Flashlight", meta = (ClampMin = "0.0"))
+	float FlashlightFlickerSeconds = 0.26f;
+
 	// ---- Live state ----
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "RC|Weapon")
 	int32 RoundsInMag = 30;
@@ -88,6 +137,15 @@ public:
 	/** Trigger held state: fire audio runs exactly as long as LMB stays down. */
 	UFUNCTION(BlueprintCallable, Category = "RC|Weapon")
 	void SetFireHeld(bool bHeld);
+
+	// ---- Weapon-mounted flashlight (F key) ----
+	/** Toggle the gun light (bound to F in ARCPlayerCharacter). */
+	UFUNCTION(BlueprintCallable, Category = "RC|Weapon")
+	void ToggleWeaponLight();
+	UFUNCTION(BlueprintCallable, Category = "RC|Weapon")
+	void SetWeaponLightEnabled(bool bEnabled);
+	UFUNCTION(BlueprintPure, Category = "RC|Weapon")
+	bool IsWeaponLightEnabled() const { return bWeaponLightOn; }
 
 	/** True while the authored fire clip owns the arms/body pose. */
 	bool IsFireAnimActive() const;
@@ -144,12 +202,34 @@ private:
 	TObjectPtr<UStaticMeshComponent> BeamMesh = nullptr;
 	UPROPERTY()
 	TObjectPtr<UPointLightComponent> MuzzleLight = nullptr;
+	/** Gun-mounted flashlight: movable, shadow-casting spot light attached to
+	 *  the camera, sitting just ahead of the muzzle so the beam follows the
+	 *  aim and never lights the first-person arms/rifle behind it. Off at spawn. */
+	UPROPERTY()
+	TObjectPtr<USpotLightComponent> WeaponLight = nullptr;
+	/** Visible weapon-light body on the rifle viewmodel (no collision). */
+	UPROPERTY()
+	TObjectPtr<UStaticMeshComponent> FlashlightMesh = nullptr;
+	bool bWeaponLightOn = false;
+	/** Flicker-in timeline: time left, 0 = idle (no per-frame cost). */
+	float WeaponLightFlickerLeft = 0.0f;
+	/** Last day-night progress seen; only used to detect transitions. */
+	float LastNightProgress = -1.0f;
+	/** Cached day-night director (single actor); looked up lazily. */
+	UPROPERTY(Transient)
+	TWeakObjectPtr<class ARCDayNightCycle> DayNightCycle;
 	UPROPERTY()
 	TObjectPtr<UMaterialInstanceDynamic> BeamMID = nullptr;
+	/** Per-burst one-shot gunshot variants (sfx_shot_1..3). The burst is the
+	 *  atomic audible fire event (~7.7/sec sustained), so each executed burst
+	 *  spawns one independent one-shot instead of driving a looping component. */
 	UPROPERTY()
-	TObjectPtr<USoundBase> ShotSounds[2] = { nullptr, nullptr };
+	TArray<TObjectPtr<USoundBase>> ShotVariants;
+	/** Round-robin index into ShotVariants. */
+	int32 NextShotVariant = 0;
+	/** Fallback burst used when none of the sfx_shot_* assets imported. */
 	UPROPERTY()
-	TObjectPtr<UAudioComponent> FireAudio = nullptr;
+	TObjectPtr<USoundBase> ShotFallback = nullptr;
 	UPROPERTY()
 	TObjectPtr<UCameraComponent> ViewCam = nullptr;
 	UPROPERTY()
@@ -234,6 +314,8 @@ private:
 	float SwingHitApplied = -1.0f; // time at which swing damage lands
 	float BobPhase = 0.0f;
 
+	/** Plays one gunshot one-shot for a just-executed burst. */
+	void PlayShotSound();
 	void ExecuteShot(int32 BurstRounds);
 	void PlayFireAnim();
 	void SpawnBeam(const FVector& From, const FVector& To);
@@ -245,4 +327,15 @@ private:
 	void PlayExternalLocomotionLoop(UAnimationAsset* Anim);
 	void UpdateExternalFPSViewmodel(float DeltaTime, float Speed, bool bSprinting);
 	FVector GetVisualMuzzleLocation(const FVector& Fallback) const;
+
+	// ---- Weapon flashlight helpers ----
+	/** Create + register the visible weapon-light body under a rifle mesh
+	 *  (static-mesh fallback or skeletal FPSPack rifle). Never fatal: a missing
+	 *  SM_FlashlightAttachment asset only logs once. */
+	void SetupFlashlightMesh(USceneComponent* ParentRifle, FName ParentBone,
+		const FVector& LocalOffset, const FRotator& LocalRotation, float Scale);
+	/** Apply on/off (visibility + log), starting the flicker-in when turning on. */
+	void ApplyWeaponLightState(bool bEnabled, const TCHAR* Reason);
+	/** Per-tick: day/night auto switching (hysteresis) + flicker-in timeline. */
+	void UpdateWeaponLight(float DeltaTime);
 };

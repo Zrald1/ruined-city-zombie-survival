@@ -32,6 +32,10 @@ void URCZombieBrain::Init(ARCZombieAIController* InOwner)
 	ReturnRetries = 0;
 	WanderIdleLeft = 0.0f;
 	bTargetVisibleNow = false;
+	NavRejectCount = 0;
+	NavRequestCount = 0;
+	LastNavFallbackLogTime = -1000.0f;
+	bLoggedNavBroken = false;
 	if (APawn* Pawn = BPawn())
 	{
 		StuckAnchor = Pawn->GetActorLocation();
@@ -773,6 +777,7 @@ bool URCZombieBrain::IssueMoveToLocation(const FVector& Dest, float AcceptanceCm
 		bNavAccepted = OwnerController->RequestMoveToLocation(Dest, AcceptanceCm, SpeedMs);
 	}
 	bDirectMoveFallback = bForcedDirect || !bNavAccepted;
+	LogNavFallback(bNavAccepted);
 	if (bDirectMoveFallback)
 	{
 		OwnerController->ApplyMoveSpeed(SpeedMs);
@@ -799,6 +804,7 @@ bool URCZombieBrain::IssueMoveToActor(AActor* Goal, float AcceptanceCm, float Sp
 		bNavAccepted = OwnerController->RequestMoveToActor(Goal, AcceptanceCm, SpeedMs);
 	}
 	bDirectMoveFallback = bForcedDirect || !bNavAccepted;
+	LogNavFallback(bNavAccepted);
 	if (bDirectMoveFallback)
 	{
 		OwnerController->ApplyMoveSpeed(SpeedMs);
@@ -809,6 +815,49 @@ bool URCZombieBrain::IssueMoveToActor(AActor* Goal, float AcceptanceCm, float Sp
 	StuckTimeLeft = StuckInterval;
 	StuckCount = 0;
 	return true;
+}
+
+void URCZombieBrain::LogNavFallback(bool bNavAccepted)
+{
+	// Nav health: a move request that nav rejected means the brain falls back to
+	// direct AddMovementInput steering (still swept by CharacterMovement, so it
+	// cannot pass walls -- but it walks into them and stalls). Log at most once
+	// per NavFallbackLogInterval per zombie, and escalate to a Warning the first
+	// time EVERY request so far has been rejected: that pattern means the
+	// navmesh is missing, out of the volume, or not built yet (dynamic nav bakes
+	// at runtime), which is a level/navmesh issue, not a brain one.
+	++NavRequestCount;
+	if (bNavAccepted)
+	{
+		return;
+	}
+	++NavRejectCount;
+	UWorld* World = BWorld();
+	const float Now = World ? World->GetTimeSeconds() : 0.0f;
+	const bool bAllRejected = (NavRejectCount == NavRequestCount) && NavRequestCount >= 3;
+	const bool bFirstBrokenReport = bAllRejected && !bLoggedNavBroken;
+	if (!bFirstBrokenReport && (Now - LastNavFallbackLogTime) < NavFallbackLogInterval)
+	{
+		return;
+	}
+	LastNavFallbackLogTime = Now;
+	const APawn* Pawn = BPawn();
+	const FVector Loc = Pawn ? Pawn->GetActorLocation() : FVector::ZeroVector;
+	const bool bNavSystemPresent = UNavigationSystemV1::GetCurrent(World) != nullptr;
+	const bool bAllMovesRejected = (NavRejectCount == NavRequestCount);
+	if (bFirstBrokenReport)
+	{
+		bLoggedNavBroken = true;
+		UE_LOG(LogRC, Warning,
+			TEXT("ZombieNavHealth: EVERY move request rejected (%d/%d) for %s at %s state=%d navsys=%d -- navmesh likely missing/unbuilt (level-owned)."),
+			NavRejectCount, NavRequestCount, Pawn ? *Pawn->GetName() : TEXT("?"), *Loc.ToString(),
+			static_cast<int32>(State), bNavSystemPresent ? 1 : 0);
+		return;
+	}
+	UE_LOG(LogRC, Verbose,
+		TEXT("ZombieNavHealth: nav rejected move -> direct fallback (%d/%d rejected) for %s at %s state=%d navsys=%d all_rejected=%d"),
+		NavRejectCount, NavRequestCount, Pawn ? *Pawn->GetName() : TEXT("?"), *Loc.ToString(),
+		static_cast<int32>(State), bNavSystemPresent ? 1 : 0, bAllMovesRejected ? 1 : 0);
 }
 
 void URCZombieBrain::ClearDestination()

@@ -472,6 +472,7 @@ void ARCPlayerCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputC
 			if (FireAction == nullptr) FireAction = Builder->GetFireAction();
 			if (ReloadAction == nullptr) ReloadAction = Builder->GetReloadAction();
 			if (AimAction == nullptr) AimAction = Builder->GetAimAction();
+			if (FlashlightAction == nullptr) FlashlightAction = Builder->GetFlashlightAction();
 		}
 	}
 	// Every bind is null-safe: missing assets (assigned in editor/BP) skip cleanly.
@@ -507,6 +508,11 @@ void ARCPlayerCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputC
 	{
 		// Toggle scope: one RMB press zooms in, the next press zooms out.
 		EIC->BindAction(AimAction, ETriggerEvent::Started, this, &ARCPlayerCharacter::HandleAimStarted);
+	}
+	// F: toggle the gun-mounted flashlight (runtime action from URCInputBuilder).
+	if (FlashlightAction)
+	{
+		EIC->BindAction(FlashlightAction, ETriggerEvent::Started, this, &ARCPlayerCharacter::HandleFlashlightToggle);
 	}
 }
 
@@ -547,6 +553,14 @@ void ARCPlayerCharacter::HandleAimStarted(const FInputActionValue& Value)
 	if (!bDead && Weapon)
 	{
 		Weapon->SetAiming(!Weapon->IsAiming());
+	}
+}
+
+void ARCPlayerCharacter::HandleFlashlightToggle(const FInputActionValue& Value)
+{
+	if (!bDead && Weapon)
+	{
+		Weapon->ToggleWeaponLight();
 	}
 }
 

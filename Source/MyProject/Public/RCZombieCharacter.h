@@ -22,6 +22,7 @@ class UMaterialInstanceDynamic;
 class USkeletalMesh;
 class USkeletalMeshComponent;
 class UPoseableMeshComponent;
+class USphereComponent;
 class ARCZombieCharacter;
 class URCAntiStuckComponent;
 class URCBalanceData;
@@ -122,6 +123,33 @@ public:
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "RC|Zombie")
 	static float GetKindMaxHealth(EZombieKind Kind);
 
+	// ---- Collision shape per kind (single source of truth for spawn checks) ----
+	/** Body capsule for a kind. Humanoids: 34/88 (matches the player capsule and
+	 *  the scaled mannequin torso). Wolf: 34/55 -- low shoulder-height profile
+	 *  sized to cover the horizontal quadruped's BODY CORE; the head is covered
+	 *  by HeadBlocker instead (a vertical capsule cannot cover a long snout).
+	 *  Radius 34 keeps the 68 cm diameter well inside the 1.5-2 m city doorways. */
+	static void GetKindCapsuleSize(EZombieKind Kind, float& OutRadiusCm, float& OutHalfHeightCm);
+
+	/**
+	 * Shared spawn validator: the ONE place every zombie spawn path goes through
+	 * (URCZombieSpawner scatter/home spawns, ARCSpawnDirector defense waves).
+	 *
+	 * Returns true when OutValidatedLocation is a safe spawn point for Kind, with
+	 * (a) the candidate accepted by the navmesh -- ProjectPointToNavigation
+	 *     returns the CLOSEST navmesh point even for far-off input, so the raw
+	 *     point is rejected and the projected point is used ONLY when the
+	 *     projection moved it a small, sane distance (a large delta means the raw
+	 *     point was off-nav / inside geometry);
+	 * (b) no blocking overlap of WorldStatic geometry against the kind's own
+	 *     capsule at the final location.
+	 * On failure the helper nudges through a small ring of nearby candidates; if
+	 * none is valid it returns false and the caller must skip the spawn (the
+	 * helper logs the skip once per caller-supplied log key).
+	 */
+	static bool ValidateSpawnLocation(UWorld* World, const FVector& CandidateUE, EZombieKind Kind,
+		FVector& OutValidatedLocation, const FString& LogKey = FString());
+
 	/** Switch kind and refill HP (safe before or after spawn). */
 	UFUNCTION(BlueprintCallable, Category = "RC|Zombie")
 	void SetKind(EZombieKind NewKind);
@@ -199,9 +227,16 @@ public:
 		meta = (ClampMin = "1.0", EditCondition = "!bPersistCorpse"))
 	float CorpseLifeSpan = 20.0f;
 
-	/** Death impulse scale applied to the ragdoll (point-hit aware). */
+	/** Death impulse scale (point-hit aware): scales the physics impulse for
+	 *  the wolf ragdoll and picks the direction a humanoid corpse collapses. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Zombie|Death")
 	float DeathImpulseScale = 1.0f;
+
+	/** Corpse collapse duration (s): the body tips over and the limbs settle in
+	 *  this window, then the pose is frozen and the actor stops ticking. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Zombie|Death",
+		meta = (ClampMin = "0.05"))
+	float CorpseCollapseTime = 0.55f;
 
 	// ---- Greybox visual (mesh swap = this ONE var) ----
 	/** THE swap var: greybox mannequin now; set to the licensed zombie mesh on
@@ -235,6 +270,33 @@ public:
 	 *  flinch in the anim blueprint. C++ listeners use OnHitReact instead. */
 	UFUNCTION(BlueprintNativeEvent, Category = "RC|Zombie|Anim")
 	void PlayHitReact(const FVector& HitDirection);
+
+	// ---- Wolf head blocker (quadruped wall-clip fix) ----
+	/** Forward collision sphere covering the wolf head/snout. A character capsule
+	 *  is vertical-only, so the horizontal quadruped's head extends far in front
+	 *  of it and clips through walls; this sphere blocks WorldStatic geometry
+	 *  there. It ignores pawns (zombies can still melee) and never affects
+	 *  navigation. Enabled only for EZombieKind::Wolf, removed on death. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "RC|Zombie|Collision")
+	TObjectPtr<USphereComponent> HeadBlocker = nullptr;
+
+	/** Head blocker radius (cm). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Zombie|Collision")
+	float WolfHeadBlockerRadiusCm = 28.0f;
+
+	/** Head blocker centre offset from the capsule centre along actor +X (cm).
+	 *  Measured ManNeko bind pose: head bone at local Y +33, snout further
+	 *  forward; mesh scale 1.25 -> ~40 cm in front of the capsule axis. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Zombie|Collision")
+	float WolfHeadBlockerForwardCm = 40.0f;
+
+	/** Head blocker centre height relative to the capsule centre (cm). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Zombie|Collision")
+	float WolfHeadBlockerUpCm = 12.0f;
+
+	/** Enable/disable the head blocker for the current kind (called by SetKind
+	 *  and by the death path). */
+	void UpdateHeadBlockerForKind();
 
 	// ---- Anti-stuck steering (S2 senses-sync; brain feeds it in Chase) ----
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "RC|Zombie")
@@ -298,6 +360,10 @@ private:
 	/** One-shot groan callback that reschedules itself (auto-groan chain). */
 	void HandleGroanTimer();
 	void ScheduleNextGroan();
+	/** True when this zombie is close enough to the listener for an ambient
+	 *  groan to be audible at all (see URCGameAudio::GetZombieAudibleRangeCm).
+	 *  Fail-open when there is no listener yet. */
+	bool IsWithinAmbientGroanRange() const;
 	void ClearAttackTimers();
 	URCBalanceData* GetBalance() const;
 
@@ -335,6 +401,20 @@ private:
 
 	UPROPERTY()
 	TMap<FName, FTransform> VisualRestLocalTransforms;
+
+	// ---- Corpse collapse (humanoid death, procedural: no death clips exist) ----
+	/** True once the collapse has finished and the pose is frozen forever. */
+	bool bCorpseSettled = false;
+	/** Collapse direction in actor space (the body tips this way): -1/+1 = the
+	 *  side the killing blow pushed the body toward, 0 = pure backward fall. */
+	float CorpseFallSide = 0.0f;
+	/** True when the body falls FORWARD (face down) instead of backward. */
+	bool bCorpseFallsForward = false;
+	/** Applies the settled/animating corpse pose to one poseable visual. */
+	void ApplyCorpsePose(UPoseableMeshComponent* Visual, const FVector& ComponentForward,
+		const FVector& ComponentUp, const FVector& LeftSide, float Alpha);
+	/** Stops the actor ticking once the corpse pose is final (cheap corpses). */
+	void SettleCorpse();
 
 	bool bImportedVisualsReady = false;
 	bool bImportedVisualIsCrawler = false;

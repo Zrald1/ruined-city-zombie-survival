@@ -43,8 +43,20 @@ public:
 
 	/** Positional zombie vocal at Location: distance attenuated and globally
 	 *  rate-capped so a 40-zombie horde never turns into a chorus. Falls back to
-	 *  the procedural cue when the sample was not imported. */
+	 *  the procedural cue when the sample was not imported.
+	 *  Anything past GetZombieAudibleRangeCm() is skipped outright, BEFORE the
+	 *  shared growl/impact slot is consumed, so a far zombie can never steal the
+	 *  one vocal the player hears while a near one is starved. */
 	bool PlayZombieVocal(EZombieSoundKind Kind, const FVector& Location);
+
+	/** Hard audibility edge for zombie vocals in cm (inner radius + falloff =
+	 *  2500 cm = 25 m). Callers can use it to avoid emitting at all. */
+	static float GetZombieAudibleRangeCm();
+
+	/** Listener position the distance gate measures against: player camera view
+	 *  point, else the player pawn. False when no listener exists (then the
+	 *  gate fails open so offline/editor playback still works). */
+	static bool GetListenerLocation(const UWorld* World, FVector& OutLocation);
 
 	/** Quiet 2D city ambience loop; idempotent. */
 	void StartAmbience();

@@ -507,9 +507,30 @@ int32 URCZombieSpawner::SpawnHordeInternal(UWorld* World, const FRCHordeSpawnRow
 	return Spawned;
 }
 
+EZombieKind URCZombieSpawner::KindForSpawnIndex(int32 SpawnIndex)
+{
+	switch (((SpawnIndex % 4) + 4) % 4)
+	{
+	case 0: return EZombieKind::Runner;
+	case 2: return EZombieKind::Brute;
+	case 3: return EZombieKind::Wolf;
+	case 1:
+	default: return EZombieKind::Walker;
+	}
+}
+
 ARCZombieCharacter* URCZombieSpawner::SpawnOneZombie(UWorld* World, const FRCHordeSpawnRow& Row, const FVector& HomeUE)
 {
-	const FVector SpawnLoc = FindClearSpawnLocation(World, Row, HomeUE);
+	// The kind is picked BEFORE placement so the spawn validation uses that
+	// kind's own capsule (wolf and humanoid capsules differ in height).
+	const EZombieKind Kind = KindForSpawnIndex(TotalSpawned);
+	FVector SpawnLoc = HomeUE;
+	if (!FindClearSpawnLocation(World, Row, HomeUE, Kind, SpawnLoc))
+	{
+		// No validated point anywhere near the horde: skip rather than spawn
+		// a zombie inside wall geometry. The helper already logged the skip.
+		return nullptr;
+	}
 	const float Yaw = SpawnRng.FRand() * 360.0f;
 
 	ARCZombieCharacter* NewZombie = AcquireFromPool(SpawnLoc, Yaw);
@@ -538,14 +559,7 @@ ARCZombieCharacter* URCZombieSpawner::SpawnOneZombie(UWorld* World, const FRCHor
 	{
 		ZombieAI->SetHomeLocation(HomeUE);
 	}
-	switch (TotalSpawned % 4)
-	{
-	case 0: NewZombie->SetKind(EZombieKind::Runner); break;
-	case 2: NewZombie->SetKind(EZombieKind::Brute); break;
-	case 3: NewZombie->SetKind(EZombieKind::Wolf); break;
-	case 1:
-	default: NewZombie->SetKind(EZombieKind::Walker); break;
-	}
+	NewZombie->SetKind(Kind);
 	NewZombie->Tags.AddUnique(Row.HordeId);
 	NewZombie->OnDestroyed.AddUniqueDynamic(this, &URCZombieSpawner::HandleZombieDestroyed);
 
@@ -567,7 +581,13 @@ ARCZombieCharacter* URCZombieSpawner::AcquireFromPool(const FVector& SpawnLoc, f
 		{
 			continue; // Stale entry (level churn); keep draining.
 		}
-		Pooled->SetActorLocation(SpawnLoc, false, nullptr, ETeleportType::TeleportPhysics);
+		// Pooled re-acquire is a deliberate teleport out of the void point, but
+		// it is only allowed to land on a location the shared validator already
+		// approved (or a swept placement that resolves the same way).
+		FVector SafeLoc = SpawnLoc;
+		ARCZombieCharacter::ValidateSpawnLocation(GetWorld(), SpawnLoc, Pooled->ZombieKind,
+			SafeLoc, FString());
+		Pooled->SetActorLocation(SafeLoc, false, nullptr, ETeleportType::TeleportPhysics);
 		Pooled->SetActorRotation(FRotator(0.0f, YawDeg, 0.0f));
 		Pooled->SetActorHiddenInGame(false);
 		Pooled->SetActorEnableCollision(true);
@@ -581,20 +601,35 @@ ARCZombieCharacter* URCZombieSpawner::AcquireFromPool(const FVector& SpawnLoc, f
 	return nullptr;
 }
 
-bool URCZombieSpawner::IsSpawnLocationClear(UWorld* World, const FVector& LocationUE) const
+bool URCZombieSpawner::IsSpawnLocationClear(UWorld* World, const FVector& LocationUE, EZombieKind Kind) const
+{
+	// Body-only overlap test against world-static geometry, using the kind's own
+	// capsule. The full spawn gate (nav projection + overlap + nudge ring) lives
+	// in ARCZombieCharacter::ValidateSpawnLocation; this stays as the cheap
+	// body-clear probe for callers that already have a validated point.
+	if (!World)
+	{
+		return false;
+	}
+	float RadiusCm = 34.0f;
+	float HalfHeightCm = 88.0f;
+	ARCZombieCharacter::GetKindCapsuleSize(Kind, RadiusCm, HalfHeightCm);
+	FCollisionQueryParams Params(FName(TEXT("RCZombieSpawnProbe")), false);
+	const FCollisionShape Capsule = FCollisionShape::MakeCapsule(RadiusCm, HalfHeightCm);
+	return !World->OverlapBlockingTestByChannel(LocationUE, FQuat::Identity,
+		ECollisionChannel::ECC_WorldStatic, Capsule, Params);
+}
+
+bool URCZombieSpawner::FindClearSpawnLocation(UWorld* World, const FRCHordeSpawnRow& Row,
+	const FVector& HomeUE, EZombieKind Kind, FVector& OutLocation)
 {
 	if (!World)
 	{
 		return false;
 	}
-	FCollisionQueryParams Params;
-	const FCollisionShape Capsule = FCollisionShape::MakeCapsule(33.0f, 86.0f);
-	return !World->OverlapBlockingTestByChannel(LocationUE, FQuat::Identity,
-		ECollisionChannel::ECC_Pawn, Capsule, Params);
-}
-
-FVector URCZombieSpawner::FindClearSpawnLocation(UWorld* World, const FRCHordeSpawnRow& Row, const FVector& HomeUE)
-{
+	// Scatter attempts: ground-snapped, then run through the shared validator
+	// (nav projection with the sane-delta rule + WorldStatic capsule overlap,
+	// plus its own nearby-candidate ring). Home is the last resort.
 	const float RadiusCm = FMath::Max(100.0f, Row.WanderRadius * 100.0f);
 	for (int32 Attempt = 0; Attempt < 18; ++Attempt)
 	{
@@ -609,20 +644,24 @@ FVector URCZombieSpawner::FindClearSpawnLocation(UWorld* World, const FRCHordeSp
 			const float RingRadius = 150.0f + 150.0f * (float)(Attempt - 12);
 			Scattered = HomeUE + FVector(FMath::Cos(Angle) * RingRadius, FMath::Sin(Angle) * RingRadius, 0.0f);
 		}
-		for (int32 Pass = 0; Pass < 2; ++Pass)
+		const FVector Grounded = SnapToGround(World, Scattered, false);
+		FVector Validated;
+		if (ARCZombieCharacter::ValidateSpawnLocation(World, Grounded, Kind, Validated, FString()))
 		{
-			const bool bUseNavProjection = Pass == 0;
-			const FVector Candidate = SnapToGround(World, Scattered, bUseNavProjection);
-			if (IsSpawnLocationClear(World, Candidate))
-			{
-				return Candidate;
-			}
+			OutLocation = Validated;
+			return true;
 		}
 	}
-	const FVector Fallback = SnapToGround(World, HomeUE, true);
-	UE_LOG(LogRC, Verbose, TEXT("URCZombieSpawner: no clear scatter found for %s; using home fallback."),
-		*Row.HordeId.ToString());
-	return Fallback;
+	const FVector HomeGrounded = SnapToGround(World, HomeUE, false);
+	FVector Validated;
+	const FString Key = FString::Printf(TEXT("horde:%s"), *Row.HordeId.ToString());
+	if (ARCZombieCharacter::ValidateSpawnLocation(World, HomeGrounded, Kind, Validated, Key))
+	{
+		OutLocation = Validated;
+		return true;
+	}
+	// No safe point near this horde at all: skip the spawn (already logged once).
+	return false;
 }
 
 FVector URCZombieSpawner::SnapToGround(UWorld* World, const FVector& ApproxUE, bool bProjectToNavigation) const
@@ -640,8 +679,11 @@ FVector URCZombieSpawner::SnapToGround(UWorld* World, const FVector& ApproxUE, b
 	{
 		Ground = Hit.Location;
 	}
-	// Prefer a navmesh-valid point so wander AI never spawns off-mesh; fall back
-	// to the traced point when nav is missing or still building (async bake).
+	// Nav projection is NOT done here: ProjectPointToNavigation returns the
+	// closest navmesh point even for far-off input, so the spawn path runs it
+	// through ARCZombieCharacter::ValidateSpawnLocation instead, which rejects
+	// the raw point when the projection jumped a long way (off-nav / inside
+	// geometry). Kept as a parameter for Blueprint/external callers.
 	if (bProjectToNavigation)
 	{
 		if (UNavigationSystemV1* NavSys = UNavigationSystemV1::GetCurrent(World))

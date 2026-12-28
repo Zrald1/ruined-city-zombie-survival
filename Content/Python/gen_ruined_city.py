@@ -27,7 +27,10 @@ Coordinate frame (frozen, stages/stage-1.md + research/html-extract.md):
 Conventions:
     direction.md / PRD.md / stages/stage-1.md / research/html-extract.md.
     Art values: direction/art-direction.md Option A (overcast, dir ~1.0,
-    fog #19212c, EV 9-10, Lumen defaults).
+    fog #19212c, EV 9-10, Lumen defaults). The ART block below overrides
+    those with a physically-based warm late-afternoon setup: sun in lux
+    (~3000), light warm haze, and auto exposure LOCKED to a fixed EV100
+    (auto_exposure_min/max_brightness are EV100 since UE 5.1).
     UE 5.9 APIs: EditorActorSubsystem + LevelEditorSubsystem via
     unreal.get_editor_subsystem (EditorLevelLibrary deprecated since 5.7).
 
@@ -36,6 +39,7 @@ deleted on re-run before rebuilding. Ends with validate() logging counts.
 """
 
 import csv
+import json
 import math
 import os
 import traceback
@@ -57,6 +61,15 @@ TAG_GENERATED = "RC_Generated"
 # City extents in meters (three.js frame: x east 0..360, z south 0..240).
 CITY_W_M = 360.0
 CITY_H_M = 240.0
+# A building row whose footprint comes within this distance of the map edge
+# counts as a city-edge wall (the rows a player walks up to); those are
+# rebuilt as solid boxes instead of hollow imported shells.
+CITY_EDGE_BAND_M = 3.0
+# Kinds whose whole job is to stop the player: always solid box geometry,
+# always blocking, never the hollow imported building shells.
+BLOCKING_WALL_KINDS = ("perimeter", "bunker", "barrier", "fence", "blastdoor")
+# Minimum real-world thickness (m) for a blocking wall piece.
+MIN_BLOCKING_THICKNESS_M = 0.6
 
 # In-project prototype assets (all under Content/LevelPrototyping).
 MESH_CUBE = "/Game/LevelPrototyping/Meshes/SM_Cube.SM_Cube"
@@ -80,6 +93,56 @@ BUILDING_MESHES = (
 # Imported prop static meshes (Car / Bus / Tree / Rubble; optional).
 PROP_MESHES = ("Car", "Bus", "Tree", "Rubble")
 
+# Enterable structures (import_enterable_buildings.py): CC0 "Unfinished
+# Buildings" construction frames with REAL walkable interiors and per-poly
+# (complex-as-simple) collision, all sharing M_UnfinishedAtlas.
+# A 'building' row whose footprint + height fit one of these is rebuilt as the
+# enterable mesh instead of the hollow Tripo shell or the solid greybox box.
+# City-edge rows and the river-gate towers stay solid boxes (skyline backdrop).
+ENTERABLE_DIR = BUILDING_DIR + "/Enterable"
+ENTERABLE_PREFIX = "SM_Struct_"
+ENTERABLE_COUNT = 10
+# Clearance kept between the structure footprint and its row footprint, per
+# side, so no wall of an enterable building ever sits exactly on a row edge.
+ENTERABLE_MARGIN_M = 0.4
+# Uniform scale window for fitting a measured structure into a row footprint.
+# Up to 1.3x as agreed; a small down-scale (0.85x) is allowed because the pack
+# ships no per-structure metadata, so before the first measurement a 12 m frame
+# has to be able to sit in an 11 m row. Builds stay proportional because the
+# scale is UNIFORM (x = y = z) - a non-uniform squash would break the walkable
+# interior proportions.
+ENTERABLE_MIN_SCALE = 0.85
+ENTERABLE_MAX_SCALE = 1.3
+# Upper bound on how many rows become enterable (the rest keep the shell/box).
+ENTERABLE_MAX_ROWS = 16
+# A structure may poke this far above its row's declared height (metres).
+ENTERABLE_HEIGHT_SLACK_M = 1.5
+# ...and must reach at least this fraction of the row height, so a 30 m tower
+# row never becomes a 9 m stump that changes the canyon silhouette.
+ENTERABLE_MIN_HEIGHT_FRACTION = 0.5
+# Import measurement report (written by import_enterable_buildings.py). Used to
+# cross-check the live mesh bounds and to feed the log; when the file is
+# missing the generator measures the loaded meshes itself.
+ENTERABLE_REPORT = os.path.join(
+    unreal.Paths.project_dir(), "Intermediate",
+    "enterable_buildings_report.json")
+
+# Interior lurkers WITHOUT touching Hordes.csv.
+# validate_layout.py pins Hordes.csv to EXACTLY 7 rows and a total COUNT of 40,
+# and that validator is not ours to edit, so interior zombies are produced by
+# re-homing existing rows instead of adding new ones: the placed RCHordeMarker
+# of each id below moves from its CSV home cell to the centre of an enterable
+# building (URCZombieSpawner resolves a CSV row to its marker by HordeId, see
+# RCHordeMarker.h, then spawns the row's whole population at the marker). The
+# world total therefore stays exactly 40 - a dozen lurkers - and the CSV rows
+# still describe the seven infested zones.
+#   HORDE_COMMERCIAL (7) + HORDE_SUBWAY (4) = 11 interior lurkers
+INTERIOR_HORDE_IDS = ("HORDE_COMMERCIAL", "HORDE_SUBWAY")
+# Wander radius inside a building: a 14-18 m footprint cannot use the outdoor
+# 18-20 m radius, and every scatter candidate is still nav-projected + capsule
+# checked at runtime by ARCZombieCharacter::ValidateSpawnLocation.
+INTERIOR_HORDE_WANDER_R = 8.0
+
 # Procedural surface material instances (build_ruined_city_materials.py).
 SURF_INST_DIR = "/Game/RuinedCity/Surfaces/Instances"
 TINT_INST_DIR = "/Game/RuinedCity/Buildings/Tints"
@@ -99,9 +162,19 @@ def surf_path(name, kind):
     inst = "MI_RC_Surf_%s_%s" % (str(name).capitalize(), kind)
     return "%s/%s.%s" % (SURF_INST_DIR, inst, inst)
 
-# NOTE: LevelPrototyping SM_Cube/SM_Plane are 1 m (100 uu) with centered pivot;
-# scales below assume that. If the pack ever changes, adjust METERS_TO_SCALE.
+# NOTE: LevelPrototyping SM_Cube/SM_Plane are 1 m (100 uu) but their pivot is
+# at the MIN CORNER, not the centre: the editor probe measured
+#   /Game/LevelPrototyping/Meshes/SM_Cube -> local bounds min(0,0,0) max(100,100,100)
+#   /Engine/BasicShapes/Cube            -> local bounds min(-50,-50,-50) max(50,50,50)
+# So every placement helper must offset the actor by (bounds centre -> pivot),
+# see mesh_local_bounds() / spawn_box(). A scale of 1.0 per meter is still
+# correct (the mesh is 100 uu = 1 m across).
 METERS_TO_SCALE = 1.0  # 1 m geometry -> scale 1.0 per meter
+
+# Centred-pivot cube used only when a caller explicitly wants an alternative;
+# the level keeps the LevelPrototyping meshes + their materials, so the set is
+# fixed by the pivot-offset math in spawn_box().
+MESH_CUBE_CENTERED = "/Engine/BasicShapes/Cube.Cube"
 
 # Frozen C++ marker classes (stage-1.md). Spawned by name; missing classes log
 # a warning and fall back to a labelled StaticMeshActor placeholder (no crash).
@@ -113,19 +186,24 @@ CPP_CLASSES = {
 }
 
 # Art: warm late-afternoon sun over a ruined city (golden light, warm haze).
-# NOTE: with SkyAtmosphere + fog + SkyLight actually spawning, the light has
-# to be physically modest (directional ~6 lux, sky ~1.0, point fires ~600
-# candela-scale) and exposure is clamped by the post-process (EV 0 = 1.0).
+# NOTE: UE directional lights are PHYSICAL: noon sun ~100k lux, clear sunset
+# ~400 lux, so a late-afternoon sun belongs in the low thousands of lux.
+# Exposure is LOCKED to a fixed EV100 (UE 5.1+ "extend default luminance
+# range": auto_exposure_min/max_brightness ARE EV100 values, not the legacy
+# brightness multipliers; 5.1+ defaults would leave exposure unclamped).
 ART = {
     "dir_color": (255, 208, 162),   # warm late-afternoon sun
-    "dir_intensity": 6.0,           # lux (UE default sun is 10 lux -> modest)
+    "dir_intensity": 3000.0,        # lux: late afternoon (sunset ~400, noon ~100k)
     "dir_rotation": (-28.0, -42.0, 0.0),  # low sun, long soft shadows
-    "sky_intensity": 0.8,
+    "sky_intensity": 0.6,           # real-time sky capture fill, below 1.0
     "fog_color": (198, 176, 152),   # warm afternoon haze (desaturated)
-    "fog_density": 0.0040,
-    "exposure_bias": 0.0,
-    "exp_min_brightness": 0.85,     # narrow auto-exposure window
-    "exp_max_brightness": 1.15,
+    "fog_density": 0.0015,          # light distant haze, streets stay clear
+    "fog_start_distance_cm": 20000.0,  # 200 m: no haze in the near field
+    "fog_height_falloff": 0.08,
+    "exposure_bias": 0.0,           # EV100 stops of artistic trim
+    # Locked exposure for 3000 lux: EV100 = log2(3000 / 2.5) ~ 10.2
+    # (late-afternoon reference range 9-11; LOWER EV100 = brighter image).
+    "exposure_ev100": 10.2,
     "fire_color": (255, 138, 52),   # warm fire-light point lights
     "fire_intensity": 600.0,        # candela-ish, shadowless
     "cover_ring": (59, 130, 246),   # 0x3b82f6
@@ -193,6 +271,96 @@ def city_center_ue():
 def to_color01(rgb):
     return unreal.LinearColor(
         rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0, 1.0)
+
+
+# ----------------------------------------------------------------------------
+# Mesh pivots
+# ----------------------------------------------------------------------------
+# LevelPrototyping SM_Cube / SM_Plane have their pivot at the MIN CORNER
+# (measured: SM_Cube local bounds min(0,0,0) max(100,100,100)). Placing an
+# actor at the intended box centre therefore put every box half its size too
+# far along +X (UE forward = layout south) and +Y (UE right = layout east) and
+# floated its base at half its height. The helpers below return the measured
+# local bounds and the pivot->bounds-centre offset, so spawn_box() can put the
+# GEOMETRY where the layout says instead of putting the PIVOT there.
+#
+# Results are cached per mesh path: the probe is cheap but a rebuild spawns
+# several hundred boxes.
+
+_MESH_BOUNDS_CACHE = {}
+
+
+def mesh_local_bounds(mesh):
+    """Measured local-space AABB of a StaticMesh: (min3, max3) in cm.
+
+    Returns None when the mesh is missing or does not expose get_bounds().
+    Falls back to get_bounding_box() (the editor's local box including bounds
+    extension) when get_bounds() is unavailable.
+    """
+    if mesh is None:
+        return None
+    key = None
+    try:
+        key = mesh.get_path_name()
+    except Exception:
+        key = None
+    if key is not None and key in _MESH_BOUNDS_CACHE:
+        return _MESH_BOUNDS_CACHE[key]
+    bounds = None
+    try:
+        bb = mesh.get_bounds()
+        o, e = bb.origin, bb.box_extent
+        bounds = ((float(o.x) - float(e.x), float(o.y) - float(e.y),
+                   float(o.z) - float(e.z)),
+                  (float(o.x) + float(e.x), float(o.y) + float(e.y),
+                   float(o.z) + float(e.z)))
+    except Exception:
+        bounds = None
+    if bounds is None:
+        try:
+            box = mesh.get_bounding_box()
+            mn, mx = box.min, box.max
+            bounds = ((float(mn.x), float(mn.y), float(mn.z)),
+                      (float(mx.x), float(mx.y), float(mx.z)))
+        except Exception as exc:
+            warn("mesh_local_bounds(%s) unavailable: %s" % (mesh, exc))
+            bounds = None
+    if key is not None:
+        _MESH_BOUNDS_CACHE[key] = bounds
+    return bounds
+
+
+def mesh_bounds_center_local(mesh):
+    """Local-space centre of the mesh AABB in cm, or (0,0,0) when unknown."""
+    b = mesh_local_bounds(mesh)
+    if b is None:
+        return (0.0, 0.0, 0.0)
+    mn, mx = b
+    return ((mn[0] + mx[0]) / 2.0, (mn[1] + mx[1]) / 2.0,
+            (mn[2] + mx[2]) / 2.0)
+
+
+def actor_pivot_offset(mesh, scale3, yaw_deg=0.0):
+    """World-space offset from an actor's pivot to its geometry AABB centre.
+
+    A StaticMeshComponent scales and then rotates its local geometry about the
+    actor pivot, so the offset from the pivot to the centre of the visible
+    geometry is R_yaw * (center_local * scale). Subtracting this from the
+    desired geometry centre yields the actor location.
+    Returns (ox, oy, oz) in cm.
+    """
+    cx, cy, cz = mesh_bounds_center_local(mesh)
+    sx, sy, sz = float(scale3[0]), float(scale3[1]), float(scale3[2])
+    ox, oy = yaw_rotate(float(yaw_deg), cx * sx, cy * sy)
+    return (ox, oy, cz * sz)
+
+
+def locate_actor_for_center(center_loc, mesh, scale3, yaw_deg=0.0):
+    """Actor location that lands the mesh's geometry box centre on center_loc."""
+    ox, oy, oz = actor_pivot_offset(mesh, scale3, yaw_deg)
+    return unreal.Vector(float(center_loc.x) - ox,
+                         float(center_loc.y) - oy,
+                         float(center_loc.z) - oz)
 
 
 # ----------------------------------------------------------------------------
@@ -268,6 +436,76 @@ def surf(meshes, key, fallback=None):
     mats = getattr(meshes, "surfaces", None) or {}
     m = mats.get(key)
     return m if m is not None else fallback
+
+
+def load_asset_quiet(path):
+    """load_asset without the missing-asset warning (optional asset scans)."""
+    try:
+        if not unreal.EditorAssetLibrary.does_asset_exist(path):
+            return None
+        return unreal.EditorAssetLibrary.load_asset(path)
+    except Exception:
+        return None
+
+
+def mesh_triangle_count(mesh):
+    """LOD0 triangle count of a StaticMesh, or None when unavailable."""
+    try:
+        return int(mesh.get_num_triangles(0))
+    except Exception:
+        return None
+
+
+def enterable_collision_ok(mesh):
+    """True when the mesh collides as its own render triangles (per-poly).
+
+    An enterable building MUST be CTF_USE_COMPLEX_AS_SIMPLE: with simple-as-
+    complex (or a generated hull) the doorway openings are sealed and the
+    interior is unreachable. Unknown is treated as not-ok so a mesh whose flag
+    cannot be read never silently replaces a solid box with an unenterable one.
+    """
+    want = None
+    for cand in ("CTF_USE_COMPLEX_AS_SIMPLE",):
+        try:
+            want = getattr(unreal.CollisionTraceFlag, cand)
+        except Exception:
+            want = None
+    got = None
+    try:
+        sub = unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem)
+        if sub is not None:
+            got = sub.get_collision_complexity(mesh)
+    except Exception:
+        got = None
+    if got is None:
+        try:
+            got = mesh.get_editor_property("collision_complexity")
+        except Exception:
+            got = None
+    if got is None:
+        try:
+            setup = mesh.get_editor_property("body_setup")
+            got = setup.get_editor_property("collision_trace_flag")
+        except Exception:
+            got = None
+    if got is None:
+        return False
+    if want is not None:
+        return got == want
+    return "COMPLEX_AS_SIMPLE" in str(got).upper()
+
+
+def load_enterable_report():
+    """Import measurement report (may be absent; {} then)."""
+    try:
+        if not os.path.isfile(ENTERABLE_REPORT):
+            return {}
+        with open(ENTERABLE_REPORT, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception as exc:
+        warn("enterable report unreadable (%s); using live mesh bounds"
+             % exc)
+        return {}
 
 
 def wall_surface_key(kind, wid, district):
@@ -593,6 +831,38 @@ class Meshes(object):
         else:
             warn("no imported building meshes found under %s; buildings fall "
                  "back to greybox cubes" % BUILDING_DIR)
+        # Hollow-shell check that must stay true for the enterable set: a
+        # structure is only usable when its own per-poly collision is on, so
+        # check the asset flag at load time and drop any mesh that is not
+        # complex-as-simple (an un-flagged mesh would collide as a box and seal
+        # its own doorways).
+        self.enterables = {}
+        report = load_enterable_report()
+        for index in range(1, ENTERABLE_COUNT + 1):
+            name = "%s%d" % (ENTERABLE_PREFIX, index)
+            mesh = load_asset_quiet("%s/%s.%s" % (ENTERABLE_DIR, name, name))
+            if mesh is None:
+                continue
+            info = enterable_bounds(mesh)
+            if info is None:
+                continue
+            info["name"] = name
+            info["report"] = (report.get("structures", {}) or {}).get(name)
+            info["triangles"] = mesh_triangle_count(mesh)
+            if not enterable_collision_ok(mesh):
+                warn("%s has no complex-as-simple collision; not used as an "
+                     "enterable structure (re-run "
+                     "Content/Python/import_enterable_buildings.py)" % name)
+                continue
+            self.enterables[name] = info
+        if self.enterables:
+            log("enterable structures available: %s"
+                % ", ".join(sorted(self.enterables)))
+        else:
+            warn("no enterable structures found under %s; every building row "
+                 "stays a Tripo shell or a solid box (run "
+                 "Content/Python/import_enterable_buildings.py)"
+                 % ENTERABLE_DIR)
         if self.cube is None or self.plane is None:
             raise RuntimeError(
                 "LevelPrototyping core meshes missing; aborting generation.")
@@ -614,6 +884,267 @@ def building_bounds(mesh):
     except Exception as exc:
         warn("building bounds unavailable: %s" % exc)
         return None
+
+
+def enterable_bounds(mesh):
+    """Local AABB of an enterable structure mesh in cm: min, max, size.
+
+    The min corner matters (not just the size): an enterable structure is
+    placed so its GEOMETRY bottom sits on the ground and its footprint is
+    centred on the row centre, so the mesh's own pivot can be anywhere.
+    Returns None when the mesh does not expose bounds.
+    """
+    b = mesh_local_bounds(mesh)
+    if b is None:
+        return None
+    mn, mx = b
+    size = (max(mx[0] - mn[0], 1.0), max(mx[1] - mn[1], 1.0),
+            max(mx[2] - mn[2], 1.0))
+    return {"min": mn, "max": mx, "size": size, "mesh": mesh}
+
+
+# ----------------------------------------------------------------------------
+# Enterable structures: footprint fit + facing
+# ----------------------------------------------------------------------------
+
+def _closest_point_on_segments(px, pz, segs):
+    """Nearest point on a list of road centerline segments (layout metres)."""
+    best = None
+    for seg in segs:
+        vx, vz = px - seg["cx"], pz - seg["cz"]
+        t = vx * seg["dx"] + vz * seg["dz"]
+        half = seg["length"] / 2.0
+        t = max(-half, min(half, t))
+        qx = seg["cx"] + seg["dx"] * t
+        qz = seg["cz"] + seg["dz"] * t
+        d = math.hypot(px - qx, pz - qz)
+        if best is None or d < best[0]:
+            best = (d, qx, qz, seg)
+    return best
+
+
+def enterable_fit(info, sx, sz, h, yaw_deg, rot_deg=0.0):
+    """Uniform fit of one structure into a row footprint at a given yaw.
+
+    Returns {"scale": s, "ext_x": m, "ext_y": m, "height": m} or None.
+    sx/sz/h are the row footprint (layout metres); yaw_deg is the structure's
+    yaw (must be a multiple of 90 deg); rot_deg is the row's own rotation.
+
+    The structure is placed AXIS-ALIGNED while the row box may be rotated, so
+    the fit is checked against the rotated row volume rather than its AABB:
+
+        h_east *|cos a| + h_south*|sin a| <= sx/2 - margin
+        h_east *|sin a| + h_south*|cos a| <= sz/2 - margin
+
+    (h_east/h_south = half extents along layout x / layout z). That keeps the
+    new geometry strictly INSIDE the row volume the layout declared, so no
+    route clearance or neighbouring footprint changes.
+    """
+    fmn, fmx = info["min"], info["max"]
+    ue_x = (fmx[0] - fmn[0]) / 100.0   # UE X extent at yaw 0 = layout z (south)
+    ue_y = (fmx[1] - fmn[1]) / 100.0   # UE Y extent at yaw 0 = layout x (east)
+    hh = (fmx[2] - fmn[2]) / 100.0
+    if ue_x <= 0.0 or ue_y <= 0.0 or hh <= 0.0:
+        return None
+    if int(round(float(yaw_deg))) % 180 != 0:
+        ue_x, ue_y = ue_y, ue_x        # 90/270 swap the footprint axes
+    e_east, e_south = ue_y, ue_x
+    a = math.radians(float(rot_deg or 0.0))
+    ca, sa = abs(math.cos(a)), abs(math.sin(a))
+    room_x = sx - 2.0 * ENTERABLE_MARGIN_M   # along the row's own sx axis
+    room_z = sz - 2.0 * ENTERABLE_MARGIN_M   # along the row's own sz axis
+    if room_x <= 0.0 or room_z <= 0.0:
+        return None
+    # Extent of the axis-aligned structure projected onto the row's own axes.
+    span_along_x = e_east * ca + e_south * sa
+    span_along_z = e_east * sa + e_south * ca
+    if span_along_x <= 0.0 or span_along_z <= 0.0:
+        return None
+    s = min(room_x / span_along_x, room_z / span_along_z)
+    if s < ENTERABLE_MIN_SCALE:
+        return None                   # would need shrinking: not allowed
+    s = min(s, ENTERABLE_MAX_SCALE)
+    # Height gate: never shrink, never overshoot the row silhouette (+1 m), and
+    # never drop a tall row into a stump.
+    if hh * s > h + ENTERABLE_HEIGHT_SLACK_M:
+        s = (h + ENTERABLE_HEIGHT_SLACK_M) / hh
+    if s < ENTERABLE_MIN_SCALE:
+        return None
+    if hh * s < h * ENTERABLE_MIN_HEIGHT_FRACTION:
+        return None
+    return {"scale": s, "ext_x": e_south * s, "ext_y": e_east * s,
+            "height": hh * s}
+
+
+def enterable_yaw_candidates():
+    """Yaw options tried for a structure (90 degree steps only)."""
+    return (0.0, 90.0, 180.0, 270.0)
+
+
+# Which side of each structure carries the largest ground-floor opening, as a
+# yaw offset from local +X (0 = the opening faces local +X). The pack ships no
+# per-structure metadata, so the default assumes the opening is on +X; after the
+# first capture the lead can flip any structure here (90/180/270) without
+# touching the placement code, and the yaw picker will turn that side to the
+# street instead.
+ENTERABLE_OPENING_OFFSET_DEG = {}
+
+
+def _yaw_toward(px, pz, qx, qz):
+    """Yaw (deg, 0/90/180/270) pointing the structure's local +X at (qx, qz).
+
+    Layout -> UE: UE_X = layout z, UE_Y = layout x, so the UE direction to the
+    target is (qz - pz, qx - px). Local +X at yaw t points along
+    (cos t, sin t) in UE XY.
+    """
+    dx = float(qz) - float(pz)
+    dy = float(qx) - float(px)
+    if abs(dx) < 1e-9 and abs(dy) < 1e-9:
+        return 0.0
+    ang = math.degrees(math.atan2(dy, dx))
+    return (round(ang / 90.0) * 90.0) % 360.0
+
+
+def plan_enterables(meshes, walls, roads):
+    """Decide which 'building' rows become enterable structures.
+
+    Returns {row_id: {"name", "info", "yaw_deg", "scale", "entry"}}.
+    Priority: rows nearest the MAIN_* escape route first, then rows that front
+    other streets. City-edge rows and the river-gate towers are excluded (they
+    are the skyline backdrop and stay solid boxes). Facing: of the four 90 deg
+    yaws the generator picks the one that points the structure's opening side
+    (local +X) at the nearest road, so ground-floor openings face street space.
+    """
+    avail = getattr(meshes, "enterables", None) or {}
+    if not avail:
+        return {}
+    segs = _road_geometry(roads or [])
+    if not segs:
+        return {}
+    mains = [s for s in segs if s["main"]]
+
+    ranked = []
+    for i, w in enumerate(walls):
+        kind = str(f(w, "kind", "")).strip().lower()
+        if kind != "building":
+            continue
+        wid = str(f(w, "id", "wall_%d" % i)).strip()
+        x = f_float(w, "x_m", CITY_W_M / 2.0)
+        z = f_float(w, "z_m", CITY_H_M / 2.0)
+        sx = f_float(w, "size_x_m", 4.0)
+        sz = f_float(w, "size_z_m", 4.0)
+        h = f_float(w, "height_m", 3.0)
+        ymin = f_float(w, "ymin", 0.0)
+        if wall_is_solid_box(wid, x, z, sx, sz):
+            continue                      # skyline box / gate tower stays solid
+        if ymin > 0.5:
+            continue                      # no ground floor to walk into
+        if h < 6.0 or h > 20.0:
+            continue                      # too low to enter / tower backdrop
+        near = _closest_point_on_segments(x, z, segs)
+        if near is None:
+            continue
+        d_any, qx, qz, seg = near
+        # The row must actually front a street, or its doorways would open into
+        # a sealed gap between blocks.
+        edge_gap = d_any - max(sx, sz) / 2.0
+        if edge_gap > 14.0:
+            continue
+        if mains:
+            d_main = _closest_point_on_segments(x, z, mains)[0]
+        else:
+            d_main = d_any
+        ranked.append({
+            "id": wid, "x": x, "z": z, "sx": sx, "sz": sz, "h": h,
+            "rot": f_float(w, "rot_deg", 0.0),
+            "district": str(f(w, "district", "")).strip(),
+            "d_main": d_main, "d_any": d_any, "qx": qx, "qz": qz,
+            "road": seg["id"],
+        })
+    # Route first, then street-fronting, then a stable id order for determinism.
+    ranked.sort(key=lambda r: (round(r["d_main"], 3), round(r["d_any"], 3),
+                               r["id"]))
+
+    names = sorted(avail.keys())
+    used = {}
+    picked = {}
+    last_name = None
+    for row in ranked:
+        if len(picked) >= ENTERABLE_MAX_ROWS:
+            break
+        best = None
+        # Yaw of the structure that would point its opening side at the road.
+        want = _yaw_toward(row["x"], row["z"], row["qx"], row["qz"])
+        for name in names:
+            info = avail[name]
+            off = float(ENTERABLE_OPENING_OFFSET_DEG.get(name, 0.0))
+            for yaw in enterable_yaw_candidates():
+                fit = enterable_fit(info, row["sx"], row["sz"], row["h"], yaw,
+                                    row["rot"])
+                if fit is None:
+                    continue
+                # Prefer the yaw that points the opening at the nearest road,
+                # then no back-to-back repeat, then the least-used structure,
+                # then the largest fill (best use of the footprint).
+                opened = (yaw + off) % 360.0
+                facing = 0 if abs(((opened - want + 180.0) % 360.0)
+                                  - 180.0) < 1.0 else 1
+                repeat = 1 if name == last_name else 0
+                key = (facing, repeat, used.get(name, 0), -fit["scale"], name)
+                if best is None or key < best[0]:
+                    best = (key, name, yaw, fit)
+        if best is None:
+            continue
+        _key, name, yaw, fit = best
+        picked[row["id"]] = {"name": name, "info": avail[name],
+                             "yaw_deg": yaw, "scale": fit["scale"],
+                             "entry": row, "fit": fit}
+        used[name] = used.get(name, 0) + 1
+        last_name = name
+    if picked:
+        log("enterable plan: %d rows -> %s"
+            % (len(picked), ", ".join(
+                "%s=%s@%.0f s=%.2f d_main=%.1f"
+                % (k, picked[k]["name"], picked[k]["yaw_deg"],
+                   picked[k]["scale"], picked[k]["entry"]["d_main"])
+                for k in sorted(picked))))
+    return picked
+
+
+def spawn_enterable_mesh(actor_sub, label, x_m, z_m, yaw_deg, scale, info,
+                         subfolder="Buildings/Enterable"):
+    """Spawn one enterable structure: uniform scale, floor on the ground.
+
+    The structure's footprint centre lands exactly on the row centre (x_m, z_m)
+    and its geometry bottom on z = 0, whatever the mesh pivot is. Collision is
+    the mesh's own per-poly collision (CTF_USE_COMPLEX_AS_SIMPLE set by
+    import_enterable_buildings.py) so doorways stay open; the component still
+    gets explicit BlockAll + nav-affecting settings.
+    """
+    mesh = info["mesh"]
+    s = float(scale)
+    height_cm = (info["max"][2] - info["min"][2]) * s
+    target = unreal.Vector(float(z_m) * 100.0, float(x_m) * 100.0,
+                           height_cm / 2.0)
+    loc = locate_actor_for_center(target, mesh, (s, s, s), yaw_deg)
+    actor = spawn_actor(actor_sub, unreal.StaticMeshActor, loc,
+                        unreal.Rotator(0.0, float(yaw_deg), 0.0), label)
+    try:
+        actor.set_folder_path("%s/%s" % (GEN_FOLDER, subfolder))
+    except Exception:
+        pass
+    comp = actor.static_mesh_component
+    comp.set_static_mesh(mesh)
+    try:
+        actor.set_actor_scale3d(unreal.Vector(s, s, s))
+    except Exception:
+        pass
+    try:
+        comp.set_mobility(unreal.ComponentMobility.STATIC)
+    except Exception:
+        pass
+    force_block_all(actor)
+    return actor
 
 
 def _hash01(text):
@@ -683,11 +1214,14 @@ def spawn_building_mesh(actor_sub, label, center_loc, size_m, yaw_deg, info,
     The mesh bounds (origin + size) drive a non-uniform scale plus a location
     offset so the mesh bounding box fills the row box exactly even when the
     asset pivot/origin is off-centre, honouring rot_deg.
+
+    NOTE: uses the real measured bounds centre, so an asset whose pivot is at
+    its min corner (as SM_Cube/SM_Plane are) lands correctly too.
     """
     sx, sz, h = (max(float(size_m[0]), 0.01), max(float(size_m[1]), 0.01),
                  max(float(size_m[2]), 0.01))
     msize = info["size"]          # cm, mesh local axes (X fwd, Y right, Z up)
-    morigin = info["origin"]      # cm, mesh local axes
+    morigin = info["origin"]      # cm, mesh local axes: bounds CENTRE
     # Layout -> UE: UE X = layout z (north-south), UE Y = layout x (east-west).
     # Add a 90 deg yaw when the mesh's long horizontal axis does not match the
     # footprint's long axis, which keeps the silhouette less distorted.
@@ -740,44 +1274,170 @@ def spawn_building_mesh(actor_sub, label, center_loc, size_m, yaw_deg, info,
         comp.set_mobility(unreal.ComponentMobility.STATIC)
     except Exception:
         pass
+    force_block_all(actor)
     return actor
 
 
+def force_block_all(actor, nav=True):
+    """Make a spawned wall piece block Pawn + Visibility + physics + navmesh.
+
+    Collision per kind could not be inspected from script (no RHI in the
+    commandlet), so every blocking wall actor gets an explicit runtime
+    guarantee here instead of relying on the mesh asset default:
+      * collision profile 'BlockAll' (blocks Pawn, Visibility, Camera,
+        PhysicsBody, WorldStatic/Dynamic),
+      * collision enabled QUERY_AND_PHYSICS,
+      * explicit per-channel BLOCK on Pawn/Visibility/WorldStatic/Camera,
+      * bCanEverAffectNavigation so the navmesh is carved by the wall.
+    Returns True when at least one blocking setting was applied.
+    """
+    comp = None
+    try:
+        comp = actor.static_mesh_component
+    except Exception:
+        return False
+    if comp is None:
+        return False
+    ok = False
+    for setter in (
+            lambda: comp.set_collision_profile_name("BlockAll"),
+            lambda: comp.set_editor_property("collision_profile_name",
+                                             "BlockAll")):
+        try:
+            setter()
+            ok = True
+            break
+        except Exception:
+            pass
+    try:
+        comp.set_collision_enabled(unreal.CollisionEnabled.QUERY_AND_PHYSICS)
+        ok = True
+    except Exception:
+        pass
+    resp_block = None
+    for enum_name in ("CollisionResponse", "CollisionResponseType"):
+        enum = getattr(unreal, enum_name, None)
+        if enum is not None and hasattr(enum, "ECR_BLOCK"):
+            resp_block = enum.ECR_BLOCK
+            break
+    chan_enum = getattr(unreal, "CollisionChannel", None)
+    if resp_block is not None and chan_enum is not None:
+        for chan_name in ("ECC_PAWN", "ECC_VISIBILITY", "ECC_WORLD_STATIC",
+                          "ECC_CAMERA", "ECC_PHYSICS_BODY"):
+            chan = getattr(chan_enum, chan_name, None)
+            if chan is None:
+                continue
+            try:
+                comp.set_collision_response_to_channel(chan, resp_block)
+                ok = True
+            except Exception:
+                pass
+    if nav:
+        for setter in (
+                lambda: comp.set_can_ever_affect_navigation(True),
+                lambda: comp.set_editor_property("can_ever_affect_navigation",
+                                                 True)):
+            try:
+                setter()
+                break
+            except Exception:
+                pass
+        try:
+            comp.set_editor_property("affect_navigation_when_hidden", True)
+        except Exception:
+            pass
+    return ok
+
+
+def wall_on_city_edge(x, z, sx, sz):
+    """True when a row's footprint sits within the city-edge band.
+
+    Imported Tripo buildings are hollow low-poly shells (one ~8k-tri mesh for a
+    whole tower, window/bay openings modelled as real holes in the geometry).
+    A player at the city edge walks right up against these: at 15 x 15 x 55 m
+    they read as dark thin vertical frames with gaps, and their
+    complex-as-simple collision lets pawns through the same holes. Rows inside
+    CITY_EDGE_BAND_M of the map boundary are therefore rebuilt as SOLID box
+    geometry (exact same footprint, so no route/collision volume changes).
+    """
+    band = CITY_EDGE_BAND_M
+    hx, hz = abs(float(sx)) / 2.0, abs(float(sz)) / 2.0
+    x, z = float(x), float(z)
+    return (x - hx < band or x + hx > CITY_W_M - band
+            or z - hz < band or z + hz > CITY_H_M - band)
+
+
+# Rows that must be solid box geometry even though their kind is 'building':
+# the river-gate flanking towers are 6 x 6 x 8.5 m blocks the player runs
+# right past, so a hollow shell with window holes would be see-through there.
+FORCE_SOLID_BOX_IDS = ("GATE_TOWER_W", "GATE_TOWER_E")
+
+
+def wall_is_solid_box(wid, x, z, sx, sz):
+    """True when a 'building' row must be rebuilt as a SOLID greybox box."""
+    if str(wid or "").strip().upper() in FORCE_SOLID_BOX_IDS:
+        return True
+    return wall_on_city_edge(x, z, sx, sz)
+
+
 def spawn_box(actor_sub, meshes, label, loc, size_m, yaw_deg=0.0,
-              mesh=None, mat=None, subfolder="Blocks"):
+              mesh=None, mat=None, subfolder="Blocks", block=False):
+    """Spawn a box whose GEOMETRY box is centred exactly on `loc`.
+
+    `loc` is the intended centre of the solid geometry (cm). The
+    LevelPrototyping SM_Cube has a MIN-CORNER pivot, so the actor is placed at
+    locate_actor_for_center(loc, ...): the measured pivot->AABB-centre offset,
+    scaled and rotated with the actor, is subtracted. For a centred mesh the
+    offset is zero and this degenerates to placing the actor at `loc`.
+    """
+    use_mesh = mesh or meshes.cube
+    sx, sy, sz = (max(float(size_m[0]), 0.01) * METERS_TO_SCALE,
+                  max(float(size_m[1]), 0.01) * METERS_TO_SCALE,
+                  max(float(size_m[2]), 0.01) * METERS_TO_SCALE)
+    # UE box axes: X = south (three z), Y = east (three x).
+    scale3 = (sy, sx, sz)
+    actor_loc = locate_actor_for_center(loc, use_mesh, scale3, yaw_deg)
     actor = spawn_actor(
-        actor_sub, unreal.StaticMeshActor, loc,
+        actor_sub, unreal.StaticMeshActor, actor_loc,
         unreal.Rotator(0.0, float(yaw_deg), 0.0), label)
     try:
         actor.set_folder_path("%s/%s" % (GEN_FOLDER, subfolder))
     except Exception:
         pass
     comp = actor.static_mesh_component
-    comp.set_static_mesh(mesh or meshes.cube)
+    comp.set_static_mesh(use_mesh)
     if mat is not None:
         try:
             comp.set_material(0, mat)
         except Exception:
             pass
-    sx, sy, sz = (max(float(size_m[0]), 0.01) * METERS_TO_SCALE,
-                  max(float(size_m[1]), 0.01) * METERS_TO_SCALE,
-                  max(float(size_m[2]), 0.01) * METERS_TO_SCALE)
-    # UE box axes: X = south (three z), Y = east (three x).
     try:
-        actor.set_actor_scale3d(unreal.Vector(sy, sx, sz))
+        actor.set_actor_scale3d(unreal.Vector(scale3[0], scale3[1], scale3[2]))
     except Exception:
         pass
     try:
         comp.set_mobility(unreal.ComponentMobility.STATIC)
     except Exception:
         pass
+    if block:
+        force_block_all(actor)
     return actor
 
 
 def build_ground(actor_sub, meshes):
+    """Ground slab centred on the city, apron on all four sides.
+
+    SM_Plane also carries a MIN-CORNER pivot (same pack as SM_Cube), so the
+    actor is placed through locate_actor_for_center(): without that correction
+    the plane grew from the city centre towards +X/+Y only and left the north
+    and west quadrants with no ground at all.
+    """
     center = city_center_ue()
-    actor = spawn_actor(actor_sub, unreal.StaticMeshActor,
-                        unreal.Vector(center.x, center.y, -2.0),
+    scale3 = ((CITY_H_M + 120.0) * METERS_TO_SCALE,
+              (CITY_W_M + 120.0) * METERS_TO_SCALE, 1.0)
+    target = unreal.Vector(center.x, center.y, -2.0)
+    actor_loc = locate_actor_for_center(target, meshes.plane, scale3, 0.0)
+    actor = spawn_actor(actor_sub, unreal.StaticMeshActor, actor_loc,
                         label="RC_Ground")
     comp = actor.static_mesh_component
     comp.set_static_mesh(meshes.plane)
@@ -789,12 +1449,15 @@ def build_ground(actor_sub, meshes):
             warn("ground material assign failed: %s" % exc)
     # Plane geometry spans 1 m; scale to full 240 x 360 m + margin apron.
     try:
-        actor.set_actor_scale3d(unreal.Vector(
-            (CITY_H_M + 120.0) * METERS_TO_SCALE,
-            (CITY_W_M + 120.0) * METERS_TO_SCALE, 1.0))
+        actor.set_actor_scale3d(unreal.Vector(scale3[0], scale3[1], scale3[2]))
     except Exception:
         pass
-    log("ground plane %.0fx%.0f m + apron" % (CITY_H_M, CITY_W_M))
+    b = mesh_local_bounds(meshes.plane)
+    log("ground plane %.0fx%.0f m + apron (plane local bounds %s)"
+        % (CITY_H_M, CITY_W_M, "n/a" if b is None else
+           "min(%.0f,%.0f,%.0f) max(%.0f,%.0f,%.0f)" % (b[0][0], b[0][1],
+                                                        b[0][2], b[1][0],
+                                                        b[1][1], b[1][2])))
     return actor
 
 
@@ -816,11 +1479,18 @@ def build_roads(actor_sub, meshes, roads):
     return count
 
 
-def build_walls(actor_sub, meshes, walls):
+def build_walls(actor_sub, meshes, walls, roads=None):
     count = 0
     n_mesh = 0
+    n_enterable = 0
     n_cube_fallback = 0
+    edge_fallback = 0
+    n_block = 0
     used = {}
+    # Which 'building' rows become enterable structures (needs the imported
+    # SM_Struct_* set and the road graph for facing). Empty when the assets are
+    # missing: every row then keeps its current shell/box treatment.
+    enterable = plan_enterables(meshes, walls, roads or [])
     for i, w in enumerate(walls):
         x = f_float(w, "x_m", CITY_W_M / 2.0)
         z = f_float(w, "z_m", CITY_H_M / 2.0)
@@ -832,9 +1502,41 @@ def build_walls(actor_sub, meshes, walls):
         kind = str(f(w, "kind", "block")).strip().lower()
         wid = f(w, "id", "wall_%d" % i)
         district = str(f(w, "district", "")).strip()
+        # Row kinds that must read as a continuous solid barrier and always
+        # block pawns. Anything else (ruin / rubble / pillar / overhead ...)
+        # stays as-is.
+        blocking = kind in BLOCKING_WALL_KINDS
+        if blocking:
+            # No sliver walls: a 1 m-thick wall cannot be read from 20 m away
+            # and thin box collision can be tunnelled past a fast pawn.
+            if sx < MIN_BLOCKING_THICKNESS_M:
+                sx = MIN_BLOCKING_THICKNESS_M
+            if sz < MIN_BLOCKING_THICKNESS_M:
+                sz = MIN_BLOCKING_THICKNESS_M
         # Box centre: base sits at ymin (overhead kinds float: canopy/deck/roof).
         loc = three_to_ue(x, z, ymin * 100.0 + h * 100.0 / 2.0)
-        if kind == "building":
+        # The imported Tripo building meshes are hollow low-poly shells whose
+        # window/bay openings are real holes in the geometry. Scaled up to a
+        # 15 x 15 x 55 m backdrop they render as dark thin vertical frames
+        # with gaps, and their complex-as-simple collision lets pawns through
+        # those holes. Every building row on the city edge (the "skyline ring
+        # backdrop" fill rows a player actually walks up to) is therefore
+        # rebuilt as SOLID greybox box geometry, and every building row gets
+        # explicit BlockAll collision.
+        # Enterable structures first: a row that fits a real-interior structure
+        # becomes that structure (walkable ground floor, per-poly collision,
+        # openings turned towards the nearest road). The city-edge skyline and
+        # the gate towers were excluded from the plan, so they stay solid boxes.
+        plan = enterable.get(str(wid).strip())
+        if kind == "building" and plan is not None:
+            spawn_enterable_mesh(actor_sub, "RC_Enterable_%s" % wid,
+                                 x, z, plan["yaw_deg"], plan["scale"],
+                                 plan["info"])
+            used[plan["name"]] = used.get(plan["name"], 0) + 1
+            n_enterable += 1
+            count += 1
+            continue
+        if kind == "building" and not wall_is_solid_box(wid, x, z, sx, sz):
             name = choose_building_mesh(meshes, wid, district, h)
             info = getattr(meshes, "buildings", {}).get(name) if name else None
             if info is not None:
@@ -852,6 +1554,9 @@ def build_walls(actor_sub, meshes, walls):
             # Asset set missing -> keep the greybox cube so the row still
             # occupies its exact collision volume.
             n_cube_fallback += 1
+        elif kind == "building":
+            n_cube_fallback += 1
+            edge_fallback += 1
         mesh = meshes.cube
         if kind in ("ramp", "stairs"):
             mesh = meshes.ramp or meshes.cube
@@ -871,13 +1576,27 @@ def build_walls(actor_sub, meshes, walls):
             mat = surf(meshes, wall_surface_key(kind, wid, district), fallback)
         spawn_box(actor_sub, meshes, "RC_Wall_%s" % wid, loc,
                   (sx, sz, h), yaw, mesh=mesh, mat=mat,
-                  subfolder="Walls")
+                  subfolder="Walls",
+                  block=(blocking or kind == "building"))
+        if blocking:
+            n_block += 1
         count += 1
-    log("walls/blocks: %d (building meshes: %d, cube fallback: %d)"
-        % (count, n_mesh, n_cube_fallback))
+    log("walls/blocks: %d (enterable structures: %d, shell meshes: %d, "
+        "cube fallback: %d, edge-ring solid boxes: %d, explicitly blocking: %d)"
+        % (count, n_enterable, n_mesh, n_cube_fallback, edge_fallback,
+           n_block))
     if used:
         log("building mesh mix: %s" % ", ".join(
             "%s=%d" % (k, used[k]) for k in sorted(used)))
+    if enterable:
+        log("enterable rows (%d): %s"
+            % (len(enterable), ", ".join(
+                "%s=%s/yaw%.0f/s%.2f" % (wid, p["name"], p["yaw_deg"],
+                                         p["scale"])
+                for wid, p in sorted(enterable.items()))))
+    # Kept for the interior-horde pass (and the final report), which needs the
+    # enterable rows' centres after the walls have been placed.
+    meshes.enterable_plan = enterable
     return count
 
 
@@ -1024,20 +1743,109 @@ def build_objectives(actor_sub, meshes, objectives):
     return n, n_real
 
 
+def interior_horde_targets(meshes, hordes):
+    """Pick, per interior horde id, ONE enterable row to move its marker into.
+
+    Hordes.csv is pinned by validate_layout.py (exactly 7 rows, total count 40),
+    so interior zombies are NOT new CSV rows: the generator moves the placed
+    RCHordeMarker of an existing horde id to the centre of an enterable
+    building, and URCZombieSpawner resolves that CSV row to its marker by
+    HordeId (see RCHordeMarker.h and ResolveHordeHomes pass 1) and spawns the
+    row's whole population at the marker. World total stays exactly 40.
+
+    The building chosen is the enterable row nearest that horde's original home
+    cell, so its zombies stay in their own district; two different horde ids
+    never share a building.
+    """
+    plan = getattr(meshes, "enterable_plan", None) or {}
+    if not plan or not hordes:
+        return []
+    by_id = {}
+    for hb in hordes:
+        hid = str(f(hb, "id", "")).strip()
+        if hid:
+            by_id[hid] = hb
+    targets = []
+    taken = set()
+    for hid in INTERIOR_HORDE_IDS:
+        row = by_id.get(hid)
+        if row is None:
+            warn("interior horde %s not in Hordes.csv; skipped" % hid)
+            continue
+        hx = f_float(row, "x_m", CITY_W_M / 2.0)
+        hz = f_float(row, "z_m", CITY_H_M / 2.0)
+        cand = []
+        for wid, p in plan.items():
+            if wid in taken:
+                continue
+            e = p.get("entry", {})
+            cand.append((math.hypot(e.get("x", hx) - hx,
+                                    e.get("z", hz) - hz), wid, p))
+        if not cand:
+            continue
+        cand.sort(key=lambda t: (round(t[0], 3), t[1]))
+        _d, wid, p = cand[0]
+        taken.add(wid)
+        targets.append({"horde_id": hid, "row_id": wid, "plan": p})
+    return targets
+
+
 def build_hordes(actor_sub, meshes, hordes):
     n, n_real = 0, 0
+    # Interior lurkers: one horde's placed marker moves indoors (see
+    # interior_horde_targets). The other hordes stay on their CSV home cells.
+    interior = interior_horde_targets(meshes, hordes)
+    moved = {}
+    for tgt in interior:
+        moved.setdefault(tgt["horde_id"], tgt)
     for i, hb in enumerate(hordes):
         x = f_float(hb, "x_m", CITY_W_M / 2.0)
         z = f_float(hb, "z_m", CITY_H_M / 2.0)
         r = max(f_float(hb, "radius_m", 10.0), 1.0)
         hid = f(hb, "id", "horde_%d" % i)
+        into = moved.get(str(hid).strip())
+        if into is not None:
+            e = into["plan"].get("entry", {})
+            x = e.get("x", x)
+            z = e.get("z", z)
+            r = min(r, INTERIOR_HORDE_WANDER_R)
         loc = three_to_ue(x, z, 100.0)
-        _, real = spawn_marker(
+        actor, real = spawn_marker(
             actor_sub, meshes, "horde", "horde", "RC_Horde_%s" % hid, loc,
             (r * 2.0, r * 2.0, 2.0), 0.0, None, "Hordes")
+        if into is not None and real:
+            # Marker-side fields mirror the CSV row so the spawner's IdMatch
+            # path (ResolveHordeHomes pass 1) takes the row's own Count and the
+            # interior transform as the home cell: without pinning Count the
+            # marker's default 6 would silently change the world total (the CSV
+            # total of 40 is pinned by validate_layout.py).
+            row_count = int(f_float(hb, "count", 0.0))
+            for prop, val in (("horde_id", str(hid).strip()),
+                              ("wander_radius", float(r)),
+                              ("count", row_count),
+                              ("notes", "interior lurker in %s"
+                               % into["row_id"])):
+                try:
+                    actor.set_editor_property(prop, val)
+                except Exception as exc:
+                    warn("horde marker %s: %s=%s failed (%s)"
+                         % (hid, prop, val, exc))
+            # bUsePlacedTransformAsHome defaults to true, which is exactly what
+            # we need: the marker's placed (interior) transform becomes the
+            # horde home. Set it explicitly anyway so a designer's saved default
+            # cannot silently move the pack back outside.
+            for prop in ("use_placed_transform_as_home",
+                         "b_use_placed_transform_as_home"):
+                try:
+                    actor.set_editor_property(prop, True)
+                    break
+                except Exception:
+                    continue
         n += 1
         n_real += 1 if real else 0
-    log("horde markers: %d (%d native)" % (n, n_real))
+    log("horde markers: %d (%d native), interior re-homed: %s"
+        % (n, n_real, ", ".join("%s->%s" % (k, v["row_id"])
+                                for k, v in sorted(moved.items())) or "none"))
     return n, n_real
 
 
@@ -1072,6 +1880,13 @@ def build_sector_labels(actor_sub, districts):
 def build_atmosphere(actor_sub):
     """Warm late-afternoon sun + sky + warm haze fog + Lumen post process."""
     center = city_center_ue()
+    # Locked exposure (EV100) from the physical sun intensity: EV100 =
+    # log2(lux / 2.5). Lower EV100 = brighter image; late afternoon ~9-11.
+    ev100 = ART["exposure_ev100"]
+    try:
+        ev100 = round(math.log(max(ART["dir_intensity"], 0.01) / 2.5, 2.0), 1)
+    except Exception:
+        pass
 
     # DirectionalLight: warm late-afternoon sun, low elevation, soft shadows.
     sun = spawn_actor(actor_sub, unreal.DirectionalLight,
@@ -1090,6 +1905,18 @@ def build_atmosphere(actor_sub):
                 break
         if lc is None:
             raise RuntimeError("no light component")
+        # Movable so RCDayNightCycle can rotate/dim the sun at runtime
+        # (progress-driven sunset); a Stationary light ignores runtime rotation.
+        for mob_getter in (lambda: lc.set_mobility(
+                unreal.ComponentMobility.MOVABLE),
+                lambda: sun.root_component.set_mobility(
+                    unreal.ComponentMobility.MOVABLE),
+                lambda: sun.set_editor_property(
+                    "mobility", unreal.ComponentMobility.MOVABLE)):
+            try:
+                mob_getter()
+            except Exception:
+                pass
         lc.set_intensity(ART["dir_intensity"])   # lux, scene-native units
         lc.set_light_color(to_color01(ART["dir_color"]))
         # Warmth without blowing out the scene.
@@ -1132,6 +1959,15 @@ def build_atmosphere(actor_sub):
             if sc is not None:
                 break
         if sc is not None:
+            # Movable so RCDayNightCycle can dim the real-time sky capture.
+            for mob_getter in (lambda: sc.set_mobility(
+                    unreal.ComponentMobility.MOVABLE),
+                    lambda: sky_light.root_component.set_mobility(
+                        unreal.ComponentMobility.MOVABLE)):
+                try:
+                    mob_getter()
+                except Exception:
+                    pass
             for prop, val in (("real_time_capture", True),
                               ("intensity", ART["sky_intensity"]),
                               ("source_type",
@@ -1165,13 +2001,21 @@ def build_atmosphere(actor_sub):
                 break
         if fc is None:
             raise RuntimeError("fog component not found")
+        # fog_density is per-cm scale, start_distance is in CM: 20000 cm = 200 m
+        # so nearby streets stay clear and only the distance hazes over.
         for prop, val in (("fog_density", ART["fog_density"]),
-                          ("fog_height_falloff", 0.08),
-                          ("start_distance", 600.0)):
+                          ("fog_height_falloff",
+                           ART["fog_height_falloff"]),
+                          ("start_distance",
+                           ART["fog_start_distance_cm"])):
             try:
                 fc.set_editor_property(prop, val)
             except Exception:
                 pass
+        try:
+            fc.set_start_distance(ART["fog_start_distance_cm"])
+        except Exception:
+            pass
         for prop in ("fog_inscattering_color", "fog_color"):
             try:
                 fc.set_editor_property(prop, to_color01(ART["fog_color"]))
@@ -1181,7 +2025,8 @@ def build_atmosphere(actor_sub):
     except Exception as exc:
         warn("fog spawn failed: %s" % exc)
 
-    # PostProcessVolume: unbound, EV 9-10 window, Lumen GI + reflections.
+    # PostProcessVolume: unbound, exposure LOCKED to a fixed EV100 (~10.2 for
+    # a 3000 lux late-afternoon sun), Lumen GI + reflections.
     try:
         ppv = spawn_actor(actor_sub, unreal.PostProcessVolume,
                           unreal.Vector(center.x, center.y, 0.0),
@@ -1196,14 +2041,14 @@ def build_atmosphere(actor_sub):
         except Exception as exc:
             warn("postprocess settings read failed: %s" % exc)
         if settings is not None:
-            # Clamp auto exposure to a narrow window (0.85..1.15) and set the
-            # matching override_ flags so the project default does not win.
+            # LOCK exposure. In UE 5.1+ (extend default luminance range ON)
+            # auto_exposure_min/max_brightness are EV100 values, not the old
+            # brightness multipliers; min == max pins the exposure. Lower
+            # EV100 = brighter image. 10.2 EV100 matches a 3000 lux sun.
             for prop, val in (
                 ("auto_exposure_bias", ART["exposure_bias"]),
-                ("auto_exposure_min_brightness",
-                 ART["exp_min_brightness"]),
-                ("auto_exposure_max_brightness",
-                 ART["exp_max_brightness"]),
+                ("auto_exposure_min_brightness", ev100),
+                ("auto_exposure_max_brightness", ev100),
                 ("override_auto_exposure_bias", True),
                 ("override_auto_exposure_min_brightness", True),
                 ("override_auto_exposure_max_brightness", True),
@@ -1232,8 +2077,12 @@ def build_atmosphere(actor_sub):
     except Exception as exc:
         warn("postprocess spawn failed: %s" % exc)
 
-    log("atmosphere: warm late-afternoon sun %.2f + sky + warm haze fog + "
-        "postprocess" % ART["dir_intensity"])
+    log("atmosphere: sun %.0f lux (EV100=log2(lux/2.5) -> %.1f), exposure "
+        "LOCKED min=max=%.1f EV100 (bias %.1f), sky %.2f, fog density %.4f "
+        "start %.0f cm" % (ART["dir_intensity"], ev100, ev100,
+                           ART["exposure_bias"], ART["sky_intensity"],
+                           ART["fog_density"],
+                           ART["fog_start_distance_cm"]))
 
 
 # ----------------------------------------------------------------------------
@@ -1383,9 +2232,12 @@ def spawn_prop(actor_sub, meshes, label, x_m, z_m, yaw_deg, target_m,
         # axis is UE X needs an extra +90 deg to line up the same way.
         if size[0] > size[1]:
             yaw += 90.0
-        # Drop the mesh so its lowest point sits on the ground (z = 0 cm).
-        z_off = (size[2] / 2.0 - origin[2]) * s
-        loc = three_to_ue(x_m, z_m, z_off)
+        # Desired GEOMETRY centre: footprint centre on the layout point and the
+        # lowest vertex of the mesh sitting on the ground (z = 0 cm). The
+        # mesh's own pivot offset is removed by locate_actor_for_center(), so
+        # origin[2] must NOT be subtracted here as well.
+        target = three_to_ue(x_m, z_m, (size[2] / 2.0) * s)
+        loc = locate_actor_for_center(target, info["mesh"], (s, s, s), yaw)
         try:
             actor = spawn_actor(actor_sub, unreal.StaticMeshActor, loc,
                                 unreal.Rotator(0.0, yaw, 0.0), label)
@@ -1728,6 +2580,14 @@ def validate(layout, built):
     if natives:
         log("native C++ markers: %s (0 = class not compiled yet, "
             "placeholders used)" % natives)
+    enterable = built.get("enterable") or {}
+    if enterable:
+        log("enterable structures placed: %d -> %s"
+            % (len(enterable), ", ".join(
+                "%s=%s" % (k, v) for k, v in sorted(enterable.items()))))
+    if built.get("interior_hordes"):
+        log("interior hordes (re-homed markers, CSV unchanged): %s"
+            % built["interior_hordes"])
     decor = built.get("decor") or {}
     if decor:
         log("decor (all outside MAIN_* fairway, road centres, objectives, "
@@ -1774,7 +2634,8 @@ def main():
 
     build_ground(actor_sub, meshes)
     built["roads"] = build_roads(actor_sub, meshes, layout["roads"])
-    built["walls"] = build_walls(actor_sub, meshes, layout["walls"])
+    built["walls"] = build_walls(actor_sub, meshes, layout["walls"],
+                                 layout["roads"])
     build_navmesh(actor_sub)
     built["spawns"] = build_spawns(actor_sub, layout["spawns"])
     n, n_real = build_covers(actor_sub, meshes, layout["covers"])
@@ -1786,6 +2647,15 @@ def main():
     n, n_real = build_hordes(actor_sub, meshes, layout["hordes"])
     built["hordes"], natives["horde"] = n, n_real
     built["natives"] = natives
+    built["enterable"] = {
+        wid: p["name"] for wid, p in
+        (getattr(meshes, "enterable_plan", None) or {}).items()}
+    try:
+        built["interior_hordes"] = [
+            "%s->%s" % (t["horde_id"], t["row_id"])
+            for t in interior_horde_targets(meshes, layout["hordes"])]
+    except Exception as exc:
+        warn("interior horde summary failed: %s" % exc)
     built["labels"] = build_sector_labels(actor_sub, layout["districts"])
     try:
         built["decor"] = decorate(actor_sub, meshes, layout, built)

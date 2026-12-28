@@ -112,6 +112,19 @@ private:
 	bool bDirectMoveFallback = false;
 	bool bForceDirectMoveNext = false;
 
+	// ---- Nav-health diagnostics (rate-limited, aggregate) ----
+	/** Seconds between per-zombie nav-fallback log lines. */
+	UPROPERTY(EditDefaultsOnly, Category = "RC|ZombieBrain")
+	float NavFallbackLogInterval = 5.0f;
+	/** Per-zombie counter: how many move requests nav has rejected so far. */
+	int32 NavRejectCount = 0;
+	/** Per-zombie counter: total move requests issued so far. */
+	int32 NavRequestCount = 0;
+	/** World time of the last per-zombie nav-fallback log line. */
+	float LastNavFallbackLogTime = -1000.0f;
+	/** True once this zombie has proven "every request so far rejected". */
+	bool bLoggedNavBroken = false;
+
 	void SetState(ERCZombieState NewState, bool bAlertHorde);
 	void EnterWander();
 	void EnterInvestigate();
@@ -130,6 +143,11 @@ private:
 
 	bool IssueMoveToLocation(const FVector& Dest, float AcceptanceCm, float SpeedMs);
 	bool IssueMoveToActor(AActor* Goal, float AcceptanceCm, float SpeedMs);
+	/** Nav-health diagnostics: rate-limited (once per NavFallbackLogInterval)
+	 *  log when a move request fell through to direct movement because nav
+	 *  rejected it. Flips to a Warning once every request so far has rejected,
+	 *  which is the signal that the navmesh itself is missing/unbuilt. */
+	void LogNavFallback(bool bNavAccepted);
 	void ClearDestination();
 	void UpdateDirectMove(float DeltaTime, float AcceptanceCm);
 

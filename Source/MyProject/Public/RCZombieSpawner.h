@@ -14,6 +14,7 @@
 
 #include "CoreMinimal.h"
 #include "RCHordeMarker.h"
+#include "RCZombieCharacter.h" // EZombieKind + ValidateSpawnLocation/GetKindCapsuleSize.
 #include "Subsystems/WorldSubsystem.h"
 #include "RCZombieSpawner.generated.h"
 
@@ -97,7 +98,9 @@ public:
 	/**
 	 * Zombie class to spawn. Must be an ARCZombieCharacter subclass (sibling-owned
 	 * RCZombieCharacter.h/.cpp). Null (default) = ARCZombieCharacter itself.
-	 * Typed as ACharacter so this header never include-cycles the sibling header.
+	 * Kept typed as ACharacter so Blueprint/existing call sites stay unchanged;
+	 * RCZombieCharacter.h is included above for EZombieKind and the shared spawn
+	 * validator (ARCZombieCharacter::ValidateSpawnLocation).
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Horde")
 	TSubclassOf<ACharacter> ZombieClass;
@@ -246,8 +249,15 @@ private:
 	ARCZombieCharacter* SpawnOneZombie(UWorld* World, const FRCHordeSpawnRow& Row, const FVector& HomeUE);
 	ARCZombieCharacter* AcquireFromPool(const FVector& SpawnLoc, float YawDeg);
 	FVector SnapToGround(UWorld* World, const FVector& ApproxUE, bool bProjectToNavigation = true) const;
-	FVector FindClearSpawnLocation(UWorld* World, const FRCHordeSpawnRow& Row, const FVector& HomeUE);
-	bool IsSpawnLocationClear(UWorld* World, const FVector& LocationUE) const;
+	/** Find a validated spawn point for Kind: scattered candidates snapped to
+	 *  ground, then run through ARCZombieCharacter::ValidateSpawnLocation (nav
+	 *  projection with the sane-delta rule + WorldStatic capsule overlap).
+	 *  Returns false when no candidate is safe: the caller must SKIP the spawn. */
+	bool FindClearSpawnLocation(UWorld* World, const FRCHordeSpawnRow& Row, const FVector& HomeUE,
+		EZombieKind Kind, FVector& OutLocation);
+	/** Roster rotation used by the horde spawner (Runner/Walker/Brute/Wolf). */
+	static EZombieKind KindForSpawnIndex(int32 SpawnIndex);
+	bool IsSpawnLocationClear(UWorld* World, const FVector& LocationUE, EZombieKind Kind) const;
 	UClass* ResolveZombieClass() const;
 
 	void CullTick();

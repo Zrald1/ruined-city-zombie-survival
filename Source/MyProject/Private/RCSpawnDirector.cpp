@@ -117,16 +117,43 @@ void ARCSpawnDirector::TickDefenseWave(float DeltaTime)
 
 void ARCSpawnDirector::SpawnWaveZombie()
 {
-	if (ZombieClass == nullptr)
+	UWorld* World = GetWorld();
+	if (ZombieClass == nullptr || World == nullptr)
 	{
 		return;
 	}
-	const float AngleDeg = FMath::FRand() * 360.0f;
-	const float RadiusCm = FMath::FRandRange(1500.0f, 2500.0f);
-	const FVector Offset = FRotator(0.0f, AngleDeg, 0.0f).Vector() * RadiusCm;
-	const FTransform SpawnTm(FRotator(0.0f, AngleDeg + 180.0f, 0.0f),
-		WaveLocation + Offset + FVector(0.0f, 0.0f, 200.0f));
-	ARCZombieCharacter* Z = GetWorld()->SpawnActorDeferred<ARCZombieCharacter>(
+	// Ring candidates around the defense point, each validated through the
+	// shared helper (nav projection with the sane-delta rule + WorldStatic
+	// capsule overlap). A point on the 1.5-2.5 m ring can easily be inside a
+	// wall, so retry a few angles/radii before skipping.
+	const EZombieKind Kind = EZombieKind::Walker;
+	FVector Validated = FVector::ZeroVector;
+	bool bHaveLocation = false;
+	const float ApproachYawDeg = FMath::FRand() * 360.0f;
+	for (int32 Attempt = 0; Attempt < 8 && !bHaveLocation; ++Attempt)
+	{
+		const float AngleDeg = ApproachYawDeg + Attempt * 45.0f;
+		const float RadiusCm = (Attempt < 4)
+			? FMath::FRandRange(1500.0f, 2500.0f)
+			: FMath::FRandRange(600.0f, 3200.0f);
+		const FVector Offset = FRotator(0.0f, AngleDeg, 0.0f).Vector() * RadiusCm;
+		const FVector Candidate = WaveLocation + Offset + FVector(0.0f, 0.0f, 200.0f);
+		if (ARCZombieCharacter::ValidateSpawnLocation(World, Candidate, Kind, Validated,
+			FString(TEXT("wave"))))
+		{
+			bHaveLocation = true;
+			break;
+		}
+	}
+	if (!bHaveLocation)
+	{
+		UE_LOG(LogRC, Warning,
+			TEXT("RCSpawnDirector: no validated spawn point for defense wave at %s; zombie skipped."),
+			*WaveLocation.ToString());
+		return;
+	}
+	const FTransform SpawnTm(FRotator(0.0f, ApproachYawDeg + 180.0f, 0.0f), Validated);
+	ARCZombieCharacter* Z = World->SpawnActorDeferred<ARCZombieCharacter>(
 		ZombieClass, SpawnTm, this, nullptr,
 		ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn);
 	if (Z == nullptr)

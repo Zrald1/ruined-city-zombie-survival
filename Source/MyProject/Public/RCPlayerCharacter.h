@@ -135,6 +135,9 @@ public:
 	/** RMB: aim down the scope (hold). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Input")
 	TObjectPtr<UInputAction> AimAction = nullptr;
+	/** F: toggle the gun-mounted flashlight (runtime action from RCInputBuilder). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Input")
+	TObjectPtr<UInputAction> FlashlightAction = nullptr;
 
 	// ---- Tuning: frozen PRD/URCBalanceData values (m/s, m, HP) ----
 	UPROPERTY(EditDefaultsOnly, Config, BlueprintReadOnly, Category = "RC|Tuning", meta = (ClampMin = "0.1"))
@@ -291,6 +294,7 @@ protected:
 	void HandleFireCompleted(const FInputActionValue& Value);
 	void HandleReload(const FInputActionValue& Value);
 	void HandleAimStarted(const FInputActionValue& Value);
+	void HandleFlashlightToggle(const FInputActionValue& Value);
 
 	/** Bound to ACharacter::LandedDelegate in BeginPlay (landing noise hook). */
 	UFUNCTION()

@@ -510,6 +510,81 @@ void ARCZombieCharacter::StopRetargetedRunVisuals()
 	}
 }
 
+void ARCZombieCharacter::SettleCorpse()
+{
+	// A settled corpse is static geometry for the rest of its life: no Tick, no
+	// animation work, no vocal/gameplay logic. The pose stays exactly as the
+	// last collapse frame left it (poseable snapshots are never re-evaluated).
+	bCorpseSettled = true;
+	SetActorTickEnabled(false);
+	SetActorEnableCollision(false);
+}
+
+void ARCZombieCharacter::ApplyCorpsePose(UPoseableMeshComponent* Visual, const FVector& ComponentForward,
+	const FVector& ComponentUp, const FVector& LeftSide, float Alpha)
+{
+	// Procedural collapse pose. There is no death clip for the humanoid zombies
+	// (the retargeted/source sets ship run/idle/scratch only), so the corpse is
+	// authored here in the same way locomotion is: bones posed in component
+	// space from the skeleton's own rest anatomy.
+	//
+	// Key point -- what this replaces: the old death branch called
+	// ResetVisualBonesToRest (a T-pose, arms straight out horizontally) and then
+	// rotated the whole component by +88 deg Pitch WITHOUT the mesh's forward
+	// yaw correction. Rotating a T-posed body about the wrong axis + component
+	// space left both arms pointing straight UP out of the ground. Here the
+	// limbs are explicitly aimed DOWN/along the floor and the fall rotation uses
+	// the corrected forward axis, so the collapse reads as a body falling over.
+	const float Ease = 1.0f - FMath::Pow(1.0f - FMath::Clamp(Alpha, 0.0f, 1.0f), 3.0f);
+	const FVector Down = -ComponentUp;
+	// The body tips forward (face down) or backward (onto its back); the side
+	// offset gives the crumple a little asymmetry so it never looks symmetrical.
+	const FVector FallDir = (bCorpseFallsForward ? ComponentForward : -ComponentForward);
+	const FVector SideDir = LeftSide * CorpseFallSide;
+
+	// Arms hang down and slightly out, then relax flat along the floor as the
+	// body lands. Never upward: the targets always have a negative up component.
+	const float ArmDown = FMath::Lerp(0.55f, 0.92f, Ease);
+	const FVector LArmDir = (Down * ArmDown + SideDir * 0.38f + FallDir * (0.30f * Ease)).GetSafeNormal();
+	const FVector RArmDir = (Down * ArmDown - SideDir * 0.38f + FallDir * (0.30f * Ease)).GetSafeNormal();
+	if (LArmDir.IsNearlyZero() || RArmDir.IsNearlyZero())
+	{
+		return;
+	}
+
+	const FName LArmBone = GetMixamoBoneName(TEXT("LeftArm"));
+	const FName RArmBone = GetMixamoBoneName(TEXT("RightArm"));
+	const FName LForeBone = GetMixamoBoneName(TEXT("LeftForeArm"));
+	const FName RForeBone = GetMixamoBoneName(TEXT("RightForeArm"));
+	const FName LHandBone = GetMixamoBoneName(TEXT("LeftHand"));
+	const FName RHandBone = GetMixamoBoneName(TEXT("RightHand"));
+	const FName LUpLeg = GetMixamoBoneName(TEXT("LeftUpLeg"));
+	const FName RUpLeg = GetMixamoBoneName(TEXT("RightUpLeg"));
+	const FName LKnee = GetMixamoBoneName(TEXT("LeftLeg"));
+	const FName RKnee = GetMixamoBoneName(TEXT("RightLeg"));
+	const FName LFoot = GetMixamoBoneName(TEXT("LeftFoot"));
+	const FName RFoot = GetMixamoBoneName(TEXT("RightFoot"));
+	const FName Spine = GetMixamoBoneName(TEXT("Spine1"));
+	const FName Neck = GetMixamoBoneName(TEXT("Neck"));
+	const FName Head = GetMixamoBoneName(TEXT("Head"));
+
+	// Limbs first (children before parents reads fine: the aim helper solves in
+	// component space, so order only matters between chained bones).
+	AimVisualBoneChain(Visual, LUpLeg, LKnee, (Down * 0.94f + SideDir * 0.14f).GetSafeNormal(), 0.95f);
+	AimVisualBoneChain(Visual, RUpLeg, RKnee, (Down * 0.94f - SideDir * 0.14f).GetSafeNormal(), 0.95f);
+	AimVisualBoneChain(Visual, LKnee, LFoot, (Down * 0.90f + SideDir * 0.22f).GetSafeNormal(), 0.90f);
+	AimVisualBoneChain(Visual, RKnee, RFoot, (Down * 0.90f - SideDir * 0.22f).GetSafeNormal(), 0.90f);
+	AimVisualBoneChain(Visual, LArmBone, LForeBone, LArmDir, 0.95f);
+	AimVisualBoneChain(Visual, RArmBone, RForeBone, RArmDir, 0.95f);
+	AimVisualBoneChain(Visual, LForeBone, LHandBone, (Down * 0.80f + SideDir * 0.55f).GetSafeNormal(), 0.90f);
+	AimVisualBoneChain(Visual, RForeBone, RHandBone, (Down * 0.80f - SideDir * 0.55f).GetSafeNormal(), 0.90f);
+
+	// Torso slumps toward the floor, head lolls with it instead of staying up.
+	ApplyVisualBoneRotation(Visual, Spine, 0.44f * Ease, 0.10f * Ease * CorpseFallSide, 0.0f);
+	ApplyVisualBoneRotation(Visual, Neck, 0.42f * Ease, 0.12f * Ease * CorpseFallSide, 0.0f);
+	ApplyVisualBoneRotation(Visual, Head, 0.52f * Ease, 0.20f * Ease * CorpseFallSide, 0.0f);
+}
+
 void ARCZombieCharacter::UpdateImportedZombieVisual(float DeltaSeconds)
 {
 	if (!bImportedVisualsReady)
@@ -534,7 +609,20 @@ void ARCZombieCharacter::UpdateImportedZombieVisual(float DeltaSeconds)
 				? ImportedAttackMeshes[0] : nullptr;
 		if (!WolfMesh || bDead)
 		{
-			return; // Death ragdoll is applied in Die() via its physics asset.
+			// Death is handled in Die(): physics ragdoll when the mesh has a
+			// physics asset, else the ground-settle in Die(). Either way the wolf
+			// must also reach the settled/cheap state so it stops ticking.
+			// (DeathVisualTimer is advanced here because the wolf block returns
+			// before the shared increment below.)
+			if (bDead && !bCorpseSettled)
+			{
+				DeathVisualTimer += DeltaSeconds;
+				if (DeathVisualTimer >= FMath::Max(0.05f, CorpseCollapseTime))
+				{
+					SettleCorpse();
+				}
+			}
+			return;
 		}
 		UAnimationAsset* Desired = RetargetedIdleAnimation;
 		bool bLoopDesired = true;
@@ -1003,19 +1091,42 @@ void ARCZombieCharacter::UpdateImportedZombieVisual(float DeltaSeconds)
 		}
 		else
 		{
-			const float K = FMath::Clamp(DeathVisualTimer / 0.45f, 0.0f, 1.0f);
+			// ---- Dead: procedural collapse, frozen at the final frame ----
+			// Root cause of the old arms-up corpse: this branch only rotated the
+			// COMPONENT (pitched +88 deg *without* the mesh forward-yaw
+			// correction, i.e. about the wrong axis) while the bones still held
+			// the rest T-pose -- arms straight out horizontally, which the wrong
+			// rotation threw straight up out of the ground. Now the fall uses the
+			// corrected forward axis and ApplyCorpsePose() aims the limbs at the
+			// floor, so the body tips over and the arms/legs settle DOWN.
+			const float K = FMath::Clamp(DeathVisualTimer / FMath::Max(0.05f, CorpseCollapseTime), 0.0f, 1.0f);
 			const float Ease = 1.0f - FMath::Pow(1.0f - K, 3.0f);
+			ApplyCorpsePose(Visual, ComponentForward, ComponentUp, LeftSide, K);
 			FRotator CorpseRotation = VisualBaseRotation;
-			// The +88° fall pitch is authored for bipeds; quadruped wolves and
-			// crawlers already lie near the floor in their lunge pose.
 			if (!bImportedVisualIsCrawler && !bImportedVisualIsWolf)
 			{
-				CorpseRotation.Pitch += 88.0f * Ease;
+				// Yaw correction FIRST, then the fall pitch about the actor's
+				// right axis -- the same order the walk/run branch uses.
+				CorpseRotation.Yaw += MeshForwardYawCorrectionDeg;
+				CorpseRotation.Pitch += (bCorpseFallsForward ? 78.0f : 82.0f) * Ease;
+				CorpseRotation.Roll += 14.0f * Ease * CorpseFallSide;
 			}
 			Visual->SetRelativeRotation(CorpseRotation);
-			Visual->SetRelativeLocation(VisualBaseLocation + FVector(0.0f, 0.0f, 8.0f * Ease));
+			// The visual pivots at its own origin, which sits at the capsule
+			// bottom (VisualBaseLocation Z = -88): the fall rotates about the
+			// feet, so the prone body already lies on the floor. Only a small
+			// lift is needed to keep it from sinking into the ground plane.
+			const float LiftCm = (bImportedVisualIsCrawler || bImportedVisualIsWolf) ? 2.0f : 6.0f;
+			Visual->SetRelativeLocation(VisualBaseLocation + FVector(0.0f, 0.0f, LiftCm * Ease));
 		}
 		Visual->MarkRefreshTransformDirty();
 		Visual->RefreshBoneTransforms(nullptr);
+	}
+	// Collapse finished: the pose above is final, so freeze it and stop the
+	// actor ticking. A settled corpse costs nothing per frame (40 zombies, many
+	// corpses) and the pose can never drift back to a rest/idle pose.
+	if (bDead && !bCorpseSettled && DeathVisualTimer >= FMath::Max(0.05f, CorpseCollapseTime))
+	{
+		SettleCorpse();
 	}
 }
