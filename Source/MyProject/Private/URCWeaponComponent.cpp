@@ -226,39 +226,54 @@ void URCWeaponComponent::SetupViewmodel(UCameraComponent* Camera, USkeletalMeshC
 
 	TrySetupExternalFPSViewmodel(Camera, ArmsMesh);
 
-	BeamMesh = NewObject<UStaticMeshComponent>(Owner, TEXT("LaserBeam"));
-	BeamMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	BeamMesh->SetCastShadow(false);
-	BeamMesh->bOwnerNoSee = false;
-	BeamMesh->SetVisibility(false);
-	Owner->AddInstanceComponent(BeamMesh);
-	BeamMesh->RegisterComponent();
-	if (UStaticMesh* Cube = Cast<UStaticMesh>(StaticLoadObject(UStaticMesh::StaticClass(), nullptr,
-		TEXT("/Engine/BasicShapes/Cube.Cube"))))
+	// ---- Traveling tracer pool ----
+	// Small round-robin pool of emissive streak meshes (engine sphere scaled
+	// long and thin). No collision, no shadows, no per-shot allocation.
+	// Sustained fire is ~7.7 bursts/sec x 3 rounds = ~23 tracers/sec and each
+	// tracer lives < 0.15 s at 350 m/s over 30 m, so 12 slots never starve.
+	UStaticMesh* TracerMesh = Cast<UStaticMesh>(StaticLoadObject(UStaticMesh::StaticClass(), nullptr,
+		TEXT("/Engine/BasicShapes/Sphere.Sphere")));
+	UMaterialInterface* TracerMat = Cast<UMaterialInterface>(StaticLoadObject(UMaterialInterface::StaticClass(), nullptr,
+		TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")));
+	UMaterialInstanceDynamic* SharedMID = TracerMat ? UMaterialInstanceDynamic::Create(TracerMat, Owner) : nullptr;
+	if (SharedMID)
 	{
-		BeamMesh->SetStaticMesh(Cube);
+		SharedMID->SetVectorParameterValue(TEXT("Color"), TracerColor);
+		SharedMID->SetVectorParameterValue(TEXT("EmissiveColor"), TracerColor);
+		SharedMID->SetScalarParameterValue(TEXT("EmissiveStrength"), TracerEmissiveStrength);
+		TracerMID = SharedMID;
 	}
-	if (UMaterialInterface* Mat = Cast<UMaterialInterface>(StaticLoadObject(UMaterialInterface::StaticClass(), nullptr,
-		TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"))))
+	constexpr int32 TracerPoolSize = 12;
+	TracerMeshes.Reserve(TracerPoolSize);
+	Tracers.SetNum(TracerPoolSize);
+	for (int32 I = 0; I < TracerPoolSize; ++I)
 	{
-		BeamMesh->SetMaterial(0, Mat);
-	}
-	if (UMaterialInstanceDynamic* MID = BeamMesh->CreateAndSetMaterialInstanceDynamic(0))
-	{
-		const FLinearColor Laser(0.2f, 0.9f, 1.0f, 1.0f);
-		MID->SetVectorParameterValue(TEXT("Color"), Laser);
-		MID->SetVectorParameterValue(TEXT("EmissiveColor"), Laser);
-		MID->SetScalarParameterValue(TEXT("EmissiveStrength"), 24.0f);
-		BeamMID = MID;
+		UStaticMeshComponent* T = NewObject<UStaticMeshComponent>(Owner,
+			*FString::Printf(TEXT("Tracer_%d"), I));
+		T->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		T->SetGenerateOverlapEvents(false);
+		T->SetCastShadow(false);
+		T->SetReceivesDecals(false);
+		T->SetMobility(EComponentMobility::Movable);
+		T->SetVisibility(false);
+		Owner->AddInstanceComponent(T);
+		T->RegisterComponent();
+		if (TracerMesh) { T->SetStaticMesh(TracerMesh); }
+		if (SharedMID) { T->SetMaterial(0, SharedMID); }
+		TracerMeshes.Add(T);
 	}
 
+	// Muzzle flash light: warm white-yellow, dark at rest, one point light
+	// whose intensity is animated on each shot (no spawning, no shadows).
 	MuzzleLight = NewObject<UPointLightComponent>(Owner, TEXT("MuzzleLight"));
-	MuzzleLight->SetLightColor(FLinearColor(0.35f, 0.85f, 1.0f));
-	MuzzleLight->SetIntensity(0.0f);
-	MuzzleLight->SetAttenuationRadius(600.0f);
+	MuzzleLight->SetMobility(EComponentMobility::Movable);
 	MuzzleLight->SetupAttachment(Camera);
 	Owner->AddInstanceComponent(MuzzleLight);
 	MuzzleLight->RegisterComponent();
+	MuzzleLight->SetLightColor(MuzzleFlashColor);
+	MuzzleLight->SetIntensity(0.0f);
+	MuzzleLight->SetAttenuationRadius(MuzzleFlashRadiusCm);
+	MuzzleLight->SetCastShadows(false);
 
 	// Gun-mounted flashlight. Same runtime creation/attach pattern as
 	// MuzzleLight (attached to the camera so the beam always follows the aim
@@ -973,22 +988,66 @@ void URCWeaponComponent::ExecuteShot(int32 BurstRounds)
 
 void URCWeaponComponent::SpawnBeam(const FVector& From, const FVector& To)
 {
-	if (!BeamMesh)
-	{
-		return;
-	}
+	// Launch one traveling tracer streak from the muzzle toward the impact.
+	// Purely cosmetic: the hit was already resolved by hitscan in ExecuteShot.
 	const FVector Delta = To - From;
 	const float Len = Delta.Size();
-	if (Len < 1.0f)
+	if (TracerMeshes.Num() == 0 || Len < 5.0f)
 	{
 		return;
 	}
-	BeamMesh->SetWorldLocation(From + Delta * 0.5f);
-	BeamMesh->SetWorldRotation(Delta.Rotation());
-	// Engine cube is 100cm per side -> scale X to length, keep 2cm thickness.
-	BeamMesh->SetWorldScale3D(FVector(Len / 100.0f, 0.02f, 0.02f));
-	BeamMesh->SetVisibility(true);
-	BeamLeft = 0.07f;
+	const int32 Index = NextTracerIndex % TracerMeshes.Num();
+	NextTracerIndex = (Index + 1) % TracerMeshes.Num();
+	FTracerState& S = Tracers[Index];
+	S.bActive = true;
+	S.Start = From;
+	S.Dir = Delta / Len;
+	// Start the streak just ahead of the muzzle so it never sits inside the gun.
+	S.Distance = Len;
+	S.Traveled = 0.0f;
+	S.Age = 0.0f;
+	if (UStaticMeshComponent* T = TracerMeshes[Index])
+	{
+		T->SetWorldLocation(From);
+		T->SetWorldRotation(S.Dir.Rotation());
+		T->SetWorldScale3D(FVector(TracerLengthCm / 100.0f,
+			TracerWidthCm / 50.0f, TracerWidthCm / 50.0f));
+		T->SetVisibility(true);
+	}
+	UE_LOG(LogRC, VeryVerbose, TEXT("Tracer: launched pool[%d] from=%s to=%s len=%.0f"),
+		Index, *From.ToString(), *To.ToString(), Len);
+}
+
+void URCWeaponComponent::UpdateTracers(float DeltaTime)
+{
+	// Advance every live tracer along its fixed direction. Zero work when idle.
+	for (int32 I = 0; I < Tracers.Num(); ++I)
+	{
+		FTracerState& S = Tracers[I];
+		if (!S.bActive)
+		{
+			continue;
+		}
+		S.Age += DeltaTime;
+		S.Traveled += TracerSpeedCmPerSec * DeltaTime;
+		UStaticMeshComponent* T = TracerMeshes.IsValidIndex(I) ? TracerMeshes[I].Get() : nullptr;
+		if (S.Age >= TracerMaxLife || S.Traveled >= S.Distance || T == nullptr)
+		{
+			S.bActive = false;
+			if (T) { T->SetVisibility(false); }
+			continue;
+		}
+		// Streak centre sits half a tracer length ahead of the head position.
+		const float Head = FMath::Min(S.Traveled, S.Distance);
+		const FVector Pos = S.Start + S.Dir * Head;
+		T->SetWorldLocation(Pos);
+		T->SetWorldRotation(S.Dir.Rotation());
+		// Slight growth with distance travelled keeps the streak readable far away.
+		const float Dist = FMath::Clamp(Head / 3000.0f, 0.0f, 1.0f);
+		const float L = TracerLengthCm * FMath::Lerp(0.7f, 1.3f, Dist);
+		const float W = TracerWidthCm * FMath::Lerp(0.8f, 1.15f, Dist);
+		T->SetWorldScale3D(FVector(L / 100.0f, W / 50.0f, W / 50.0f));
+	}
 }
 
 void URCWeaponComponent::ApplyMeleeDamage()
@@ -1118,32 +1177,24 @@ void URCWeaponComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 			ApplyMeleeDamage();
 		}
 	}
-	if (BeamLeft > 0.0f)
-	{
-		BeamLeft -= DeltaTime;
-		if (BeamLeft <= 0.0f && BeamMesh)
-		{
-			BeamMesh->SetVisibility(false);
-		}
-	}
+	UpdateTracers(DeltaTime);
 	if (FlashLeft > 0.0f)
 	{
 		FlashLeft -= DeltaTime;
 	}
 	if (MuzzleLight)
 	{
-		MuzzleFlash = FMath::Max(0.0f, MuzzleFlash - DeltaTime * 14.0f);
-		MuzzleLight->SetIntensity(MuzzleFlash * 4200.0f);
-		const FVector MuzzleOff = RestLoc + FVector(40.0f, 0.0f, 4.0f);
-		MuzzleLight->SetRelativeLocation(MuzzleOff);
-		if (bUseExternalFPSViewmodel)
+		// Fast flash: linear decay from full over MuzzleFlashDuration (~50 ms),
+		// then exactly zero. No per-shot allocation, no shadows.
+		MuzzleFlash = FMath::Max(0.0f, MuzzleFlash - DeltaTime / FMath::Max(0.01f, MuzzleFlashDuration));
+		MuzzleLight->SetIntensity(MuzzleFlash * MuzzleFlashIntensity);
+		if (MuzzleFlash > 0.0f)
 		{
-			MuzzleLight->SetWorldLocation(GetVisualMuzzleLocation(ViewCam ? ViewCam->GetComponentLocation() : FVector::ZeroVector));
-		}
-		else if (RifleMesh)
-		{
-			MuzzleLight->SetWorldLocation(
-				RifleMesh->GetComponentTransform().TransformPosition(MuzzleLocal));
+			// Snap the flash to the real viewmodel muzzle (not the camera eye).
+			const FVector Fallback = RifleMesh
+				? RifleMesh->GetComponentTransform().TransformPosition(MuzzleLocal)
+				: (ViewCam ? ViewCam->GetComponentLocation() : FVector::ZeroVector);
+			MuzzleLight->SetWorldLocation(GetVisualMuzzleLocation(Fallback));
 		}
 	}
 	bMeleeOnly = (RoundsInMag <= 0 && ReserveRounds <= 0);

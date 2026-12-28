@@ -110,6 +110,35 @@ public:
 	UPROPERTY(EditDefaultsOnly, Category = "RC|Weapon|Flashlight", meta = (ClampMin = "0.0"))
 	float FlashlightFlickerSeconds = 0.26f;
 
+	// ---- Tracer / muzzle flash tuning ----
+	/** Tracer speed in cm/s (350 m/s): fast enough to read as a bullet
+	 *  streak, slow enough to perceive travel over 30 m (~85 ms). */
+	UPROPERTY(EditDefaultsOnly, Category = "RC|Weapon|Tracer", meta = (ClampMin = "100.0"))
+	float TracerSpeedCmPerSec = 35000.0f;
+	/** Streak length (cm). Long, thin capsule-like streak, not a dot. */
+	UPROPERTY(EditDefaultsOnly, Category = "RC|Weapon|Tracer", meta = (ClampMin = "1.0"))
+	float TracerLengthCm = 70.0f;
+	/** Streak thickness (cm radius-ish, half-width of the scaled sphere). */
+	UPROPERTY(EditDefaultsOnly, Category = "RC|Weapon|Tracer", meta = (ClampMin = "0.1"))
+	float TracerWidthCm = 1.5f;
+	/** Warm tracer yellow; emissive strength tuned to read day AND night. */
+	UPROPERTY(EditDefaultsOnly, Category = "RC|Weapon|Tracer")
+	FLinearColor TracerColor = FLinearColor(1.0f, 0.75f, 0.15f);
+	UPROPERTY(EditDefaultsOnly, Category = "RC|Weapon|Tracer", meta = (ClampMin = "0.0"))
+	float TracerEmissiveStrength = 42.0f;
+	/** Max life (s) per tracer even if it never arrives (safety despawn). */
+	UPROPERTY(EditDefaultsOnly, Category = "RC|Weapon|Tracer", meta = (ClampMin = "0.05"))
+	float TracerMaxLife = 0.6f;
+	/** Muzzle flash light: warm white-yellow, very brief, high intensity. */
+	UPROPERTY(EditDefaultsOnly, Category = "RC|Weapon|MuzzleFlash", meta = (ClampMin = "0.01"))
+	float MuzzleFlashDuration = 0.05f;
+	UPROPERTY(EditDefaultsOnly, Category = "RC|Weapon|MuzzleFlash", meta = (ClampMin = "0.0"))
+	float MuzzleFlashIntensity = 22000.0f;
+	UPROPERTY(EditDefaultsOnly, Category = "RC|Weapon|MuzzleFlash")
+	FLinearColor MuzzleFlashColor = FLinearColor(1.0f, 0.86f, 0.55f);
+	UPROPERTY(EditDefaultsOnly, Category = "RC|Weapon|MuzzleFlash", meta = (ClampMin = "1.0"))
+	float MuzzleFlashRadiusCm = 1200.0f;
+
 	// ---- Live state ----
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "RC|Weapon")
 	int32 RoundsInMag = 30;
@@ -198,8 +227,24 @@ private:
 	/** Detachable visual magazine. Child of RifleMesh; animated only during reload. */
 	UPROPERTY()
 	TObjectPtr<UStaticMeshComponent> MagazineMesh = nullptr;
+	/** Round-robin pool of traveling tracer streaks (engine sphere, emissive
+	 *  yellow). Purely cosmetic: no collision, no shadows, no gameplay state. */
 	UPROPERTY()
-	TObjectPtr<UStaticMeshComponent> BeamMesh = nullptr;
+	TArray<TObjectPtr<UStaticMeshComponent>> TracerMeshes;
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> TracerMID = nullptr;
+	/** Per-tracer flight state (parallel to TracerMeshes). */
+	struct FTracerState
+	{
+		bool bActive = false;
+		FVector Start = FVector::ZeroVector;
+		FVector Dir = FVector::ForwardVector;
+		float Distance = 0.0f;
+		float Traveled = 0.0f;
+		float Age = 0.0f;
+	};
+	TArray<FTracerState> Tracers;
+	int32 NextTracerIndex = 0;
 	UPROPERTY()
 	TObjectPtr<UPointLightComponent> MuzzleLight = nullptr;
 	/** Gun-mounted flashlight: movable, shadow-casting spot light attached to
@@ -318,7 +363,10 @@ private:
 	void PlayShotSound();
 	void ExecuteShot(int32 BurstRounds);
 	void PlayFireAnim();
+	/** Launch one traveling tracer streak from the muzzle toward the impact. */
 	void SpawnBeam(const FVector& From, const FVector& To);
+	/** Advance the tracer pool (pure visual, zero cost when nothing is live). */
+	void UpdateTracers(float DeltaTime);
 	void ApplyMeleeDamage();
 	void UpdateHudText();
 	void UpdateViewmodel(float DeltaTime);
