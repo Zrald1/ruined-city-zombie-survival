@@ -42,6 +42,17 @@ enum class EZombieKind : uint8
 	Wolf	UMETA(DisplayName = "Wolf")
 };
 
+/** Why a spawn candidate was rejected (horde gate diagnostics). */
+UENUM(BlueprintType)
+enum class ERCSpawnReject : uint8
+{
+	None	UMETA(DisplayName = "None"),
+	/** No walkable floor under the candidate, or the floor is a wall face. */
+	Ground	UMETA(DisplayName = "Ground"),
+	/** Capsule overlaps blocking WorldStatic geometry (wall / building interior). */
+	Overlap	UMETA(DisplayName = "Overlap")
+};
+
 /** Gait selector for ApplyLocomotionSpeed (called by the S2 brain FSM). */
 UENUM(BlueprintType)
 enum class ERCZombieGait : uint8
@@ -148,7 +159,8 @@ public:
 	 * helper logs the skip once per caller-supplied log key).
 	 */
 	static bool ValidateSpawnLocation(UWorld* World, const FVector& CandidateUE, EZombieKind Kind,
-		FVector& OutValidatedLocation, const FString& LogKey = FString());
+		FVector& OutValidatedLocation, const FString& LogKey = FString(),
+		ERCSpawnReject* OutReject = nullptr);
 
 	/** Switch kind and refill HP (safe before or after spawn). */
 	UFUNCTION(BlueprintCallable, Category = "RC|Zombie")
@@ -237,6 +249,101 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Zombie|Death",
 		meta = (ClampMin = "0.05"))
 	float CorpseCollapseTime = 0.55f;
+
+	// ---- Explosive blast: gibbing + blast-flavoured death ----
+	/**
+	 * Called by ARCGrenadeProjectile::Explode() immediately BEFORE it applies
+	 * the blast damage to this zombie, so Die() can see the blast that killed
+	 * it. bGibEligible means the zombie was inside the blast's inner radius and
+	 * must be blown into chunks instead of collapsing (only when the blast is
+	 * actually lethal). The blast actor calls ClearBlastIncoming() right after
+	 * ApplyDamage, so a survivor never carries stale context.
+	 */
+	void NotifyBlastIncoming(const FVector& BlastCentre, float BlastRadiusCm, bool bGibEligible);
+	/** Drop any pending blast context (survivor, or a non-lethal frame). */
+	void ClearBlastIncoming();
+	/** Endless-horde flag: this zombie is permanently in Chase on the player
+	 *  from spawn (brain: no sight/hearing needed, never returns to
+	 *  wander/investigate; speed: chase speed applied every tick and nothing
+	 *  may lower it). Set by the spawner on every horde/thrown zombie. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Zombie")
+	bool bAlwaysChase = false;
+
+	/** True when this zombie is a horde member (see bAlwaysChase). */
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "RC|Zombie")
+	bool IsAlwaysChase() const { return bAlwaysChase; }
+
+	/**
+	 * Stealth-then-alarm contract: a horde member only rushes the player once
+	 * the GLOBAL horde alarm is up (URCZombieSpawner::RaiseHordeAlarm, raised by
+	 * the first zombie that genuinely sees the player). Fails open (true) when
+	 * there is no spawner in the world, so an isolated/editor zombie keeps the
+	 * old always-chase behaviour.
+	 */
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "RC|Zombie")
+	bool IsHordeAlarmRaised() const;
+
+	/** True once this zombie was gibbed (body consumed, chunks spawned). */
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "RC|Zombie|Gib")
+	bool IsGibbed() const { return bGibbed; }
+
+	// ---- Gib tuning (blast chunk burst; all numbers tunable) ----
+	/** Chunks spawned when an inner-blast kill gibs this zombie. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Zombie|Gib",
+		meta = (ClampMin = "1", ClampMax = "20"))
+	int32 GibChunkCountMin = 5;
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Zombie|Gib",
+		meta = (ClampMin = "1", ClampMax = "20"))
+	int32 GibChunkCountMax = 8;
+	/** Outward chunk speed at the blast centre / at the inner-radius rim (cm/s). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Zombie|Gib")
+	float GibSpeedMinCmS = 480.0f;
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Zombie|Gib")
+	float GibSpeedMaxCmS = 1300.0f;
+	/** Upward kick folded into every chunk launch (cm/s). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Zombie|Gib")
+	float GibUpKickMinCmS = 220.0f;
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Zombie|Gib")
+	float GibUpKickMaxCmS = 620.0f;
+	/** Seconds before a chunk starts its final sink-and-vanish. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Zombie|Gib",
+		meta = (ClampMin = "1.0"))
+	float GibDespawnSeconds = 16.0f;
+	/** Sink duration at the end of a chunk's life (s). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Zombie|Gib",
+		meta = (ClampMin = "0.1"))
+	float GibSinkSeconds = 3.0f;
+	/** Chunk bounciness on world geometry (0 = dead stop, 1 = no energy loss). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Zombie|Gib",
+		meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float GibRestitution = 0.34f;
+	/** World bounces before a chunk settles on the ground. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Zombie|Gib",
+		meta = (ClampMin = "0", ClampMax = "8"))
+	int32 GibMaxBounces = 2;
+	/** Fraction of chunks that are bone-white instead of dark red flesh. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Zombie|Gib",
+		meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float GibBoneChunkFraction = 0.22f;
+	/** Random scatter radius of chunk spawn points around the corpse centre (cm). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Zombie|Gib",
+		meta = (ClampMin = "0.0"))
+	float GibScatterRadiusCm = 16.0f;
+	/** Outer-blast corpses: how far the collapsed body is shoved away (cm/s). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Zombie|Gib")
+	float BlastCorpseShoveCmS = 900.0f;
+	/** Outer-blast corpses: shove duration (s); the slide decays to a stop. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Zombie|Gib",
+		meta = (ClampMin = "0.01"))
+	float BlastCorpseShoveSeconds = 0.22f;
+
+	// ---- Death drop (always drops; the roll only picks WHICH pickup) ----
+	/** Chance a kill drops a grenade pickup instead of a magazine pickup.
+	 *  0.1 = 90% magazine / 10% grenade. One roll per kill, always exactly one
+	 *  drop at the corpse. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Zombie|Drops",
+		meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float GrenadeDropChance = 0.1f;
 
 	// ---- Greybox visual (mesh swap = this ONE var) ----
 	/** THE swap var: greybox mannequin now; set to the licensed zombie mesh on
@@ -401,6 +508,29 @@ private:
 
 	UPROPERTY()
 	TMap<FName, FTransform> VisualRestLocalTransforms;
+
+	// ---- Explosive blast state (set by ARCGrenadeProjectile::Explode) ----
+	/** A lethal-blast context is pending for the damage call in flight. */
+	bool bBlastPending = false;
+	/** True when the pending blast is strong enough to gib this zombie. */
+	bool bBlastGibEligible = false;
+	/** Centre of the pending blast (UE world space). */
+	FVector PendingBlastCentre = FVector::ZeroVector;
+	/** Normalised strength 0..1 of the pending blast at this zombie. */
+	float PendingBlastStrength = 0.0f;
+	/** True once the corpse was consumed by a gib burst. */
+	bool bGibbed = false;
+	/** Remaining corpse slide away from the blast (outer-band kills). */
+	float BlastShoveLeft = 0.0f;
+	/** Unit direction of that shove (UE world space, horizontal). */
+	FVector BlastShoveDir = FVector::ZeroVector;
+
+	/** Blow the body apart: spawn the chunk burst (logged once per victim). */
+	void SpawnGibChunks(const FVector& BlastCentre, float BlastStrength);
+	/** Hide every body visual so a gibbed zombie leaves no intact corpse. */
+	void HideBodyForGib();
+	/** Slide a blast-killed corpse away from the explosion (Tick-driven). */
+	void UpdateCorpseBlastShove(float DeltaSeconds);
 
 	// ---- Corpse collapse (humanoid death, procedural: no death clips exist) ----
 	/** True once the collapse has finished and the pose is frozen forever. */

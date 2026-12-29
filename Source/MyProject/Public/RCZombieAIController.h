@@ -79,6 +79,17 @@ public:
 	bool PassesCoverSightGate(AActor* Target) const;
 	/** Range + half-angle + visibility raycast (independent of stimulus repeats). */
 	bool CheckTargetVisible(AActor* Target) const;
+
+	/** True when the controlled pawn is a spawner-owned horde member. */
+	bool IsHordeMember() const;
+	/** True when the global horde alarm is up (fail-open without a spawner). */
+	bool IsHordeAlarmed() const;
+	/**
+	 * A horde member genuinely saw the player: raise the global alarm (the
+	 * spawner plays the wolf howl / horde scream once) and, once it is up,
+	 * feed the sighting to the brain so the rush starts immediately.
+	 */
+	void ReportHordeSighting(AActor* SpottedActor);
 	/** Shrink/grow live SightRadius for the focus target (cover-aware sense). */
 	void RefreshSightForTarget(AActor* Target);
 
@@ -126,7 +137,13 @@ private:
 	bool bNoiseSubscribed = false;
 	bool bDamageBound = false;
 	bool bHomeOverridden = false;
+	/** Wake-on-spawn sight stimulus is deferred to the first Tick: the spawner
+	 *  sets bAlwaysChase AFTER SpawnActor/OnPossess, so the controller cannot
+	 *  know at possess time whether it must stay stealthy. */
+	bool bWakeStimulusPending = false;
 	float SightRefreshLeft = 0.0f;
 	float ManualSightPollLeft = 0.0f;
+	/** Stealth sight metadata: the candidate the last poll actually saw. */
+	TWeakObjectPtr<AActor> LastSighting;
 	TWeakObjectPtr<APawn> BoundPawn;
 };

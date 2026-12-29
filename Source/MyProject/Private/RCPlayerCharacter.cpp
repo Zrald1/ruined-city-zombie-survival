@@ -45,6 +45,7 @@
 #include "Materials/MaterialInterface.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimationAsset.h"
+#include "Animation/AnimSequence.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Controller.h"
 #include "InputAction.h"
@@ -308,6 +309,15 @@ void ARCPlayerCharacter::BeginPlay()
 	ClonePoseMesh->AttachToComponent(GetRootComponent(),
 		FAttachmentTransformRules(EAttachmentRule::KeepRelative, true));
 	ClonePoseMesh->SetRelativeTransform(GetMesh()->GetRelativeTransform());
+	// ClonePoseMesh is the ONLY body shadow caster: the source GetMesh() is
+	// hidden (SetVisibility(false) below) so it renders nothing, including
+	// into the depth pass. Explicit flags make the poseable's shadow certain
+	// for the owner (OwnerNoSee hides pixels, CastHiddenShadow keeps depth).
+	ClonePoseMesh->SetCastShadow(true);
+	// Same Nanite ownership trap as CloneRifle below (see that comment): a
+	// Nanite skeletal mesh with bOwnerNoSee would drop out of the owner's
+	// shadow. SKM_Manny_Simple is non-Nanite today; the flag keeps it that way.
+	ClonePoseMesh->SetForceDisableNanite(true);
 	GetMesh()->SetVisibility(false);
 	// Rifle lives on the VISIBLE poseable copy, not the hidden source mesh —
 	// a child of a SetVisibility(false) parent can lose its own shadow in
@@ -316,27 +326,42 @@ void ARCPlayerCharacter::BeginPlay()
 	if (CloneRifle)
 	{
 		CloneRifle->SetCastShadow(true);
-		CloneRifle->SetCastHiddenShadow(true);
+		// SM_Rifle is a NANITE static mesh. For Nanite primitives the engine's
+		// NaniteOwnershipVisibilitySceneExtension (Renderer/Private/
+		// NaniteOwnershipVisibilitySceneExtension.cpp) builds a per-primary-view
+		// hidden bitmask for any proxy with bOwnerNoSee/bOnlyOwnerSee, and
+		// NaniteInstanceCulling.usf (both main and shadow passes, shadow views
+		// inherit SceneRendererPrimaryViewId from their primary view) culls it
+		// with `continue`. So a Nanite bOwnerNoSee primitive casts NO shadow for
+		// its owner even with bCastHiddenShadow=true — which is exactly why the
+		// player's gun shadow vanished once the ShadowRifle duplicate was removed.
+		// Rendering this component through the non-Nanite fallback proxy opts it
+		// back into the regular FPrimitiveSceneProxy::IsShadowCast() path where
+		// CastsHiddenShadow() trumps bOwnerNoSee. SM_Rifle has a 100% fallback,
+		// so the shadow silhouette is unchanged.
+		CloneRifle->SetForceDisableNanite(true);
 	}
 	if (IsPlayerControlled())
 	{
-		// Player's armed body: invisible to self, casts the full armed
-		// shadow (OwnerNoSee hides pixels, not shadows).
-		ClonePoseMesh->SetOwnerNoSee(true);
+		// Player's world body: Epic's WorldSpaceRepresentation setup. ONE
+		// coherent body + held item cast the owner's shadow and appear in the
+		// mirror; the engine forces OwnerNoSee=true and CastHiddenShadow=false
+		// for WSR primitives, which is the combination Virtual Shadow Maps
+		// needs to see a player's own shadow. SetFirstPersonPrimitiveType
+		// refreshes the render state, so the flags are applied in one place.
+		ClonePoseMesh->SetFirstPersonPrimitiveType(EFirstPersonPrimitiveType::WorldSpaceRepresentation);
+		ClonePoseMesh->SetCastShadow(true);
 		if (CloneRifle)
 		{
-			CloneRifle->SetOwnerNoSee(true);
-			// Bulletproof gun shadow: a hidden mesh with CastHiddenShadow
-			// renders ONLY into the shadow depth pass — immune to any
-			// owner-visibility interplay.
-			ShadowRifle = URCWeaponComponent::AttachRifleToBody(ClonePoseMesh,
-				this);
-			if (ShadowRifle)
-			{
-				ShadowRifle->SetHiddenInGame(true);
-				ShadowRifle->SetCastShadow(true);
-				ShadowRifle->SetCastHiddenShadow(true);
-			}
+			CloneRifle->SetFirstPersonPrimitiveType(EFirstPersonPrimitiveType::WorldSpaceRepresentation);
+			CloneRifle->SetCastShadow(true);
+		}
+		// Body-side held items (knife / grenade) + the initial slot state.
+		SetupWorldShadowItems();
+		bWorldShadowSlotValid = false;
+		if (Weapon)
+		{
+			ApplyWorldShadowSlot(Weapon->GetActiveSlot(), TEXT("spawn"));
 		}
 	}
 	CloneIdleAnim = Cast<UAnimationAsset>(StaticLoadObject(UAnimationAsset::StaticClass(), nullptr,
@@ -416,28 +441,34 @@ void ARCPlayerCharacter::Tick(float DeltaSeconds)
 			EmitDebugSnapshot();
 		}
 	}
+	// World-body slot/animation sync + body one-shot clips (player only).
+	if (IsPlayerControlled())
+	{
+		UpdateWorldShadow();
+	}
 	// Clone pose swap: authored rifle hold, jog clip while moving. The fire
 	// clip owns the pose during its window; the rifle/IK below keep running.
 	if (bCloneVisual && GetMesh())
 	{
-		// Locomotion/reload silhouette comes from ABP_TP_Rifle; only the
-		// visible rifle overlay and pose copy are maintained here.
-		// The rifle remains socketed to HandGrip_R and follows ABP_TP_Rifle.
-		// Do not world-space override it here; that was the backward shadow gun.
-		if (ShadowRifle && CloneRifle)
-		{
-			ShadowRifle->SetWorldTransform(CloneRifle->GetComponentTransform());
-		}
+		// Locomotion silhouette comes from the body anim blueprint
+		// (ABP_TP_Rifle in the rifle slot, ABP_Unarmed for knife/grenade);
+		// ClonePoseMesh + CloneRifle/WorldShadowKnife/WorldShadowGrenade are
+		// the single WorldSpaceRepresentation shadow caster set for the
+		// player, and the same body is what the mirror reflects.
 		// Copy the pose every frame, including during reload, so the visible
 		// body and its shadow do not freeze while the IK is suspended.
 		if (ClonePoseMesh)
 		{
 			ClonePoseMesh->CopyPoseFromSkeletalComponent(GetMesh());
 		}
+		// (world-body slot/animation sync and body clips are driven from
+		// UpdateWorldShadow(), called by the weapon component above)
 		// Seat the support hand on the real rifle rather than an actor-forward
 		// approximation. SM_Rifle's barrel/handguard runs along local +Y, so
 		// the guard point is derived from the socketed weapon transform itself.
-		if (ClonePoseMesh && CloneRifle && !(Weapon && Weapon->bReloading))
+		// Rifle slot only: the knife / grenade slots carry no left-hand rifle IK.
+		const bool bRifleInHands = !Weapon || Weapon->GetActiveSlot() == ERCWeaponSlot::Rifle;
+		if (ClonePoseMesh && CloneRifle && bRifleInHands && !(Weapon && Weapon->bReloading))
 		{
 			const FVector BarrelFwd = CloneRifle->GetRightVector().GetSafeNormal();
 			const FVector BarrelUp = CloneRifle->GetUpVector().GetSafeNormal();
@@ -447,6 +478,259 @@ void ARCPlayerCharacter::Tick(float DeltaSeconds)
 				GuardW, BarrelFwd, GetActorUpVector(), false);
 		}
 
+	}
+}
+
+// ---- Player world shadow (Epic first-person rendering) --------------------
+// ONE coherent world-space body casts the owner's shadow and appears in the
+// mirror: ClonePoseMesh (the body) + the active held item, both
+// EFirstPersonPrimitiveType::WorldSpaceRepresentation. There is no separate
+// shadow body and no camera-space shadow twin any more.
+
+void ARCPlayerCharacter::SetupWorldShadowItems()
+{
+	if (!IsPlayerControlled())
+	{
+		return;
+	}
+	// Body-side anim blueprints: ABP_TP_Rifle for the rifle slot (current
+	// behaviour), ABP_Unarmed for knife / grenade.
+	if (UClass* RifleABP = StaticLoadClass(UAnimInstance::StaticClass(), nullptr,
+		TEXT("/Game/Variant_Shooter/Anims/ABP_TP_Rifle.ABP_TP_Rifle_C")))
+	{
+		RifleBodyAnimClass = RifleABP;
+	}
+	if (UClass* UnarmedABP = StaticLoadClass(UAnimInstance::StaticClass(), nullptr,
+		TEXT("/Game/Characters/Mannequins/Anims/Unarmed/ABP_Unarmed.ABP_Unarmed_C")))
+	{
+		UnarmedBodyAnimClass = UnarmedABP;
+	}
+	else
+	{
+		UnarmedBodyAnimClass = RifleBodyAnimClass;
+		UE_LOG(LogRC, Warning, TEXT("WorldShadow: ABP_Unarmed missing; body keeps ABP_TP_Rifle for all slots"));
+	}
+	CurrentBodyAnimClass = RifleBodyAnimClass;
+	// World-body one-shot clips.
+	BodyReloadAnim = Cast<UAnimationAsset>(StaticLoadObject(UAnimationAsset::StaticClass(), nullptr,
+		TEXT("/Game/Characters/Mannequins/Anims/Rifle/MM_Rifle_Reload.MM_Rifle_Reload")));
+	BodyKnifeAttackAnim = Cast<UAnimationAsset>(StaticLoadObject(UAnimationAsset::StaticClass(), nullptr,
+		TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01")));
+	BodyGrenadeThrowAnim = Cast<UAnimationAsset>(StaticLoadObject(UAnimationAsset::StaticClass(), nullptr,
+		TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02")));
+
+	// Held items on the world body's right hand. WorldSpaceRepresentation so
+	// they cast the owner's shadow (the engine forces OwnerNoSee=true and
+	// CastHiddenShadow=false for WSR primitives).
+	auto MakeHandItem = [this](const TCHAR* AssetPath, const TCHAR* Name) -> UStaticMeshComponent*
+	{
+		UPoseableMeshComponent* Body = ClonePoseMesh;
+		if (!Body)
+		{
+			return nullptr;
+		}
+		UStaticMesh* Mesh = Cast<UStaticMesh>(StaticLoadObject(UStaticMesh::StaticClass(), nullptr, AssetPath));
+		if (!Mesh)
+		{
+			return nullptr;
+		}
+		FName Socket = TEXT("hand_r");
+		if (!Body->DoesSocketExist(Socket))
+		{
+			if (Body->DoesSocketExist(TEXT("weapon_r")))
+			{
+				Socket = TEXT("weapon_r");
+			}
+			else
+			{
+				Socket = NAME_None;
+			}
+		}
+		UStaticMeshComponent* Item = NewObject<UStaticMeshComponent>(this, Name);
+		Item->SetStaticMesh(Mesh);
+		Item->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Item->SetGenerateOverlapEvents(false);
+		Item->SetMobility(EComponentMobility::Movable);
+		AddInstanceComponent(Item);
+		Item->RegisterComponent();
+		Item->AttachToComponent(Body,
+			FAttachmentTransformRules(EAttachmentRule::SnapToTarget, true), Socket);
+		// Real-world scale: the knife source FBX is in wrong units (see
+		// URCWeaponComponent::SetupSlotViewmodels); derive the same scale.
+		const FBoxSphereBounds B = Mesh->GetBounds();
+		const FVector Ext = B.BoxExtent;
+		const float Longest = FMath::Max3(Ext.X, Ext.Y, Ext.Z);
+		float Scale = 1.0f;
+		if (FCString::Stricmp(Name, TEXT("WorldShadowKnife")) == 0)
+		{
+			Scale = Longest > KINDA_SMALL_NUMBER ? 35.0f / (2.0f * Longest) : 1.0f;
+		}
+		else if (Longest > 500.0f)
+		{
+			// Any other far-out-of-scale asset: normalise to a 30 cm item.
+			Scale = 30.0f / (2.0f * Longest);
+		}
+		Item->SetRelativeLocationAndRotation(FVector::ZeroVector, FRotator::ZeroRotator);
+		Item->SetRelativeScale3D(FVector(Scale));
+		Item->SetCastShadow(true);
+		Item->SetFirstPersonPrimitiveType(EFirstPersonPrimitiveType::WorldSpaceRepresentation);
+		Item->SetVisibility(false);
+		UE_LOG(LogRC, Log, TEXT("WorldShadow: item=%s mesh=%s bone=%s scale=%.4f"),
+			Name, *Mesh->GetName(),
+			Socket.IsNone() ? TEXT("<root>") : *Socket.ToString(), Scale);
+		return Item;
+	};
+	WorldShadowKnife = MakeHandItem(
+		TEXT("/Game/RuinedCity/Weapons/SM_Knife.SM_Knife"), TEXT("WorldShadowKnife"));
+	WorldShadowGrenade = MakeHandItem(
+		TEXT("/Game/RuinedCity/Weapons/SM_Mk2Grenade.SM_Mk2Grenade"), TEXT("WorldShadowGrenade"));
+	UE_LOG(LogRC, Log, TEXT("WorldShadow: items knife=%d grenade=%d reload=%d knifeClip=%d throwClip=%d"),
+		WorldShadowKnife ? 1 : 0, WorldShadowGrenade ? 1 : 0,
+		BodyReloadAnim ? 1 : 0, BodyKnifeAttackAnim ? 1 : 0, BodyGrenadeThrowAnim ? 1 : 0);
+}
+
+void ARCPlayerCharacter::ApplyWorldShadowSlot(ERCWeaponSlot Slot, const TCHAR* Reason)
+{
+	if (!IsPlayerControlled())
+	{
+		return;
+	}
+	WorldShadowSlot = Slot;
+	bWorldShadowSlotValid = true;
+	const bool bRifle = (Slot == ERCWeaponSlot::Rifle);
+	const bool bKnife = (Slot == ERCWeaponSlot::Knife);
+	const bool bGrenade = (Slot == ERCWeaponSlot::Grenade);
+
+	// The held item on the world body follows the slot. A hidden item must
+	// also stop casting: WSR already forces CastHiddenShadow=false, and we
+	// gate CastShadow on visibility so nothing hidden can enter the depth pass.
+	if (CloneRifle)
+	{
+		CloneRifle->SetVisibility(bRifle);
+		CloneRifle->SetCastShadow(bRifle);
+		CloneRifle->SetFirstPersonPrimitiveType(EFirstPersonPrimitiveType::WorldSpaceRepresentation);
+	}
+	if (WorldShadowKnife)
+	{
+		WorldShadowKnife->SetVisibility(bKnife);
+		WorldShadowKnife->SetCastShadow(bKnife);
+	}
+	if (WorldShadowGrenade)
+	{
+		WorldShadowGrenade->SetVisibility(bGrenade);
+		WorldShadowGrenade->SetCastShadow(bGrenade);
+	}
+
+	// Body animation matches the slot: rifle keeps ABP_TP_Rifle, knife and
+	// grenade use the unarmed locomotion blueprint. Never swap while a body
+	// one-shot clip owns the pose (the swap resumes after it ends).
+	if (!bBodyActionActive && GetMesh())
+	{
+		UClass* Desired = bRifle ? RifleBodyAnimClass.Get() : UnarmedBodyAnimClass.Get();
+		if (Desired && Desired != CurrentBodyAnimClass.Get())
+		{
+			CurrentBodyAnimClass = Desired;
+			GetMesh()->SetAnimationMode(EAnimationMode::AnimationBlueprint);
+			GetMesh()->SetAnimInstanceClass(Desired);
+		}
+	}
+
+	const TCHAR* SlotName = bRifle ? TEXT("rifle") : (bKnife ? TEXT("knife") : TEXT("grenade"));
+	const TCHAR* ItemName = bRifle ? TEXT("CloneRifle") : (bKnife ? TEXT("SM_Knife") : TEXT("SM_Mk2Grenade"));
+	const bool bUsingUnarmed = UnarmedBodyAnimClass && CurrentBodyAnimClass == UnarmedBodyAnimClass;
+	const TCHAR* AnimName = (bRifle || !bUsingUnarmed) ? TEXT("ABP_TP_Rifle") : TEXT("ABP_Unarmed");
+	// One line per slot change so the lead can verify from the log.
+	UE_LOG(LogRC, Log, TEXT("WorldShadow: slot=%s item=%s anim=%s wsr=%d (%s)"),
+		SlotName, ItemName, AnimName,
+		(ClonePoseMesh && ClonePoseMesh->FirstPersonPrimitiveType == EFirstPersonPrimitiveType::WorldSpaceRepresentation) ? 1 : 0,
+		Reason ? Reason : TEXT("?"));
+}
+
+void ARCPlayerCharacter::PlayWorldBodyAction(UAnimationAsset* Clip, float PlayRate)
+{
+	USkeletalMeshComponent* Body = GetMesh();
+	if (!Body || !Clip)
+	{
+		return;
+	}
+	// Single-node one-shot on the world body. Additive clips evaluate as a
+	// broken standalone delta, so skip them.
+	if (const UAnimSequence* Seq = Cast<UAnimSequence>(Clip))
+	{
+		if (Seq->IsValidAdditive())
+		{
+			UE_LOG(LogRC, Warning, TEXT("WorldShadow: %s is additive - skipped on body"), *Clip->GetName());
+			return;
+		}
+	}
+	Body->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+	Body->SetPlayRate(FMath::Max(0.05f, PlayRate));
+	Body->PlayAnimation(Clip, false);
+	Body->SetPosition(0.0f, false);
+	UE_LOG(LogRC, Log, TEXT("WorldShadow: body action=%s rate=%.2f"), *Clip->GetName(), PlayRate);
+}
+
+void ARCPlayerCharacter::UpdateWorldShadow()
+{
+	if (!IsPlayerControlled() || !Weapon)
+	{
+		return;
+	}
+	// 1. Slot change (kept in sync with the weapon component's own funnel).
+	const ERCWeaponSlot Slot = Weapon->GetActiveSlot();
+	if (!bWorldShadowSlotValid || Slot != WorldShadowSlot)
+	{
+		ApplyWorldShadowSlot(Slot, TEXT("sync"));
+	}
+	// 2. Body one-shot clip cues from the weapon component.
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	if (Weapon->WorldBodyActionSerial != LastWorldBodyActionSerial)
+	{
+		LastWorldBodyActionSerial = Weapon->WorldBodyActionSerial;
+		UAnimationAsset* Clip = nullptr;
+		float PlayRate = 1.0f;
+		switch (Weapon->WorldBodyActionKind)
+		{
+		case 1: // rifle reload
+			Clip = BodyReloadAnim;
+			break;
+		case 2: // knife swing
+			Clip = BodyKnifeAttackAnim;
+			break;
+		case 3: // grenade throw
+			Clip = BodyGrenadeThrowAnim;
+			break;
+		default:
+			break;
+		}
+		if (Clip && Weapon->WorldBodyActionDuration > 0.0f)
+		{
+			// Match the clip length to the FP action duration.
+			const float ClipLen = Cast<UAnimSequence>(Clip) ? Cast<UAnimSequence>(Clip)->GetPlayLength() : 0.0f;
+			if (ClipLen > 0.05f)
+			{
+				PlayRate = FMath::Clamp(ClipLen / Weapon->WorldBodyActionDuration, 0.5f, 3.0f);
+			}
+			PlayWorldBodyAction(Clip, PlayRate);
+			BodyActionUntil = Now + Weapon->WorldBodyActionDuration;
+			bBodyActionActive = true;
+		}
+	}
+	// 3. Finish the clip: hand the pose back to the slot's blueprint.
+	if (bBodyActionActive && Now >= BodyActionUntil)
+	{
+		bBodyActionActive = false;
+		if (USkeletalMeshComponent* Body = GetMesh())
+		{
+			UClass* Desired = (WorldShadowSlot == ERCWeaponSlot::Rifle)
+				? RifleBodyAnimClass.Get() : UnarmedBodyAnimClass.Get();
+			if (Desired)
+			{
+				CurrentBodyAnimClass = Desired;
+				Body->SetAnimationMode(EAnimationMode::AnimationBlueprint);
+				Body->SetAnimInstanceClass(Desired);
+			}
+		}
 	}
 }
 
@@ -473,6 +757,10 @@ void ARCPlayerCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputC
 			if (ReloadAction == nullptr) ReloadAction = Builder->GetReloadAction();
 			if (AimAction == nullptr) AimAction = Builder->GetAimAction();
 			if (FlashlightAction == nullptr) FlashlightAction = Builder->GetFlashlightAction();
+			if (SelectRifleAction == nullptr) SelectRifleAction = Builder->GetSelectRifleAction();
+			if (SelectKnifeAction == nullptr) SelectKnifeAction = Builder->GetSelectKnifeAction();
+			if (SelectGrenadeAction == nullptr) SelectGrenadeAction = Builder->GetSelectGrenadeAction();
+			if (QuickSwapWeaponAction == nullptr) QuickSwapWeaponAction = Builder->GetQuickSwapWeaponAction();
 		}
 	}
 	// Every bind is null-safe: missing assets (assigned in editor/BP) skip cleanly.
@@ -513,6 +801,23 @@ void ARCPlayerCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputC
 	if (FlashlightAction)
 	{
 		EIC->BindAction(FlashlightAction, ETriggerEvent::Started, this, &ARCPlayerCharacter::HandleFlashlightToggle);
+	}
+	// 1/2/3 hard-select weapon slots; Q quick-swaps rifle <-> knife.
+	if (SelectRifleAction)
+	{
+		EIC->BindAction(SelectRifleAction, ETriggerEvent::Started, this, &ARCPlayerCharacter::HandleSelectRifle);
+	}
+	if (SelectKnifeAction)
+	{
+		EIC->BindAction(SelectKnifeAction, ETriggerEvent::Started, this, &ARCPlayerCharacter::HandleSelectKnife);
+	}
+	if (SelectGrenadeAction)
+	{
+		EIC->BindAction(SelectGrenadeAction, ETriggerEvent::Started, this, &ARCPlayerCharacter::HandleSelectGrenade);
+	}
+	if (QuickSwapWeaponAction)
+	{
+		EIC->BindAction(QuickSwapWeaponAction, ETriggerEvent::Started, this, &ARCPlayerCharacter::HandleQuickSwapWeapon);
 	}
 }
 
@@ -561,6 +866,38 @@ void ARCPlayerCharacter::HandleFlashlightToggle(const FInputActionValue& Value)
 	if (!bDead && Weapon)
 	{
 		Weapon->ToggleWeaponLight();
+	}
+}
+
+void ARCPlayerCharacter::HandleSelectRifle(const FInputActionValue& Value)
+{
+	if (!bDead && Weapon)
+	{
+		Weapon->SelectSlotRifle();
+	}
+}
+
+void ARCPlayerCharacter::HandleSelectKnife(const FInputActionValue& Value)
+{
+	if (!bDead && Weapon)
+	{
+		Weapon->SelectSlotKnife();
+	}
+}
+
+void ARCPlayerCharacter::HandleSelectGrenade(const FInputActionValue& Value)
+{
+	if (!bDead && Weapon)
+	{
+		Weapon->SelectSlotGrenade();
+	}
+}
+
+void ARCPlayerCharacter::HandleQuickSwapWeapon(const FInputActionValue& Value)
+{
+	if (!bDead && Weapon)
+	{
+		Weapon->QuickSwapWeapon();
 	}
 }
 

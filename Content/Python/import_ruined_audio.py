@@ -39,10 +39,16 @@ SOUNDS = [
     "sfx_dry",
     "sfx_step_1", "sfx_step_2", "sfx_step_3",
     "sfx_bite",
+    "sfx_knife_swing",
+    "sfx_knife_hit",
+    "sfx_grenade_explosion",
+    "sfx_grenade_bounce",
     "sfx_flashlight_click",
     "sfx_zombie_growl_1", "sfx_zombie_growl_2",
     "sfx_zombie_attack",
     "sfx_zombie_death",
+    "sfx_horde_alert",
+    "sfx_wolf_howl",
     "amb_city_loop",
 ]
 

@@ -48,6 +48,13 @@ public:
 	void NotifyHordeAlert(const FVector& Location, AActor* Instigator);
 	void NotifyMoveCompleted(bool bSuccess);
 
+	/** Endless-horde mode: permanently chase the player (no sight/hearing
+	 *  stimulus, no 8 s quiet return, no drop to wander/investigate). The
+	 *  flag is re-read from the pawn (ARCZombieCharacter::IsAlwaysChase) each
+	 *  tick so spawn-time ordering never matters. */
+	void SetPermanentChase(bool bEnable) { bPermanentChase = bEnable; }
+	bool IsPermanentChase() const { return bPermanentChase; }
+
 	// ---- Debug / HUD / spawner queries ----
 	ERCZombieState GetState() const { return State; }
 	AActor* GetTarget() const { return Target.Get(); }
@@ -124,6 +131,11 @@ private:
 	float LastNavFallbackLogTime = -1000.0f;
 	/** True once this zombie has proven "every request so far rejected". */
 	bool bLoggedNavBroken = false;
+
+	/** Horde mode: force Target = player + Chase state every tick. */
+	void TickPermanentChase(float DeltaTime);
+	/** True when the pawn carries ARCZombieCharacter::bAlwaysChase. */
+	bool bPermanentChase = false;
 
 	void SetState(ERCZombieState NewState, bool bAlertHorde);
 	void EnterWander();

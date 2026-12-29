@@ -11,6 +11,7 @@
 #include "CoreMinimal.h"
 #include "ShooterCharacter.h"
 #include "RCInteractable.h"
+#include "URCWeaponComponent.h" // ERCWeaponSlot + weapon component (world shadow)
 #include "RCPlayerCharacter.generated.h"
 
 // ---- S1 cross-agent forward declarations (owned by S1-stealth; full headers
@@ -18,7 +19,6 @@
 class URCNoiseSubsystem;          // UWorldSubsystem, EmitNoise(FVector,float,float,ERCNoiseSource)
 class ARCCoverZone;               // AActor, IsHiddenFor(AActor*)
 class URCBalanceData;            // plain struct + CSV loader (URCBalanceData.h)
-class URCWeaponComponent;        // laser rifle: ammo, hitscan, melee fallback
 enum class ERCNoiseSource : uint8; // UENUM in RCNoiseTypes.h {Player,Trap,Alarm,Ambient}
 
 class UCameraComponent;
@@ -28,6 +28,7 @@ class UStaticMeshComponent;
 class UPoseableMeshComponent;
 class UInputAction;
 class UAnimationAsset;
+class UAnimInstance;
 struct FInputActionValue;
 
 /** Locomotion mode for noise mapping, stamina, and HUD (S5). */
@@ -138,6 +139,15 @@ public:
 	/** F: toggle the gun-mounted flashlight (runtime action from RCInputBuilder). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Input")
 	TObjectPtr<UInputAction> FlashlightAction = nullptr;
+	/** 1: rifle slot; 2: knife slot; 3: grenade slot; Q: quick-swap rifle <-> knife. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Input")
+	TObjectPtr<UInputAction> SelectRifleAction = nullptr;
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Input")
+	TObjectPtr<UInputAction> SelectKnifeAction = nullptr;
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Input")
+	TObjectPtr<UInputAction> SelectGrenadeAction = nullptr;
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RC|Input")
+	TObjectPtr<UInputAction> QuickSwapWeaponAction = nullptr;
 
 	// ---- Tuning: frozen PRD/URCBalanceData values (m/s, m, HP) ----
 	UPROPERTY(EditDefaultsOnly, Config, BlueprintReadOnly, Category = "RC|Tuning", meta = (ClampMin = "0.1"))
@@ -205,10 +215,6 @@ public:
 	TObjectPtr<UAnimationAsset> CurrentCloneAnim = nullptr;
 	UPROPERTY()
 	TObjectPtr<UStaticMeshComponent> CloneRifle = nullptr;
-	/** Shadow-only rifle duplicate for the owner — hidden in game,
-	 *  CastHiddenShadow forces it into the depth pass. */
-	UPROPERTY()
-	TObjectPtr<UStaticMeshComponent> ShadowRifle = nullptr;
 	UPROPERTY()
 	TObjectPtr<UPoseableMeshComponent> ClonePoseMesh = nullptr;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "RC|State")
@@ -277,6 +283,21 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "RC|State")
 	void RespawnAtCheckpoint(FVector Location, FRotator Rotation);
 
+	// ---- Player world shadow (Epic first-person rendering: ONE coherent
+	//      world-space body casts the shadow and shows in the mirror) ----
+	/** Create the held-item meshes for the world body's right hand (player
+	 *  only): knife / grenade static meshes, WorldSpaceRepresentation so they
+	 *  cast the owner's shadow. */
+	void SetupWorldShadowItems();
+	/** Apply the active weapon slot to the world body: which item is visible
+	 *  (rifle / knife / grenade), its WorldSpaceRepresentation flags, the body
+	 *  anim blueprint (ABP_TP_Rifle for rifle, ABP_Unarmed otherwise) and the
+	 *  `WorldShadow:` diagnostic line. */
+	void ApplyWorldShadowSlot(ERCWeaponSlot Slot, const TCHAR* Reason);
+	/** Play a one-shot clip on the world body (reload / knife swing / grenade
+	 *  throw); the slot's locomotion blueprint is restored afterwards. */
+	void PlayWorldBodyAction(UAnimationAsset* Clip, float PlayRate);
+
 protected:
 	// ---- Input handlers (Enhanced Input; see SetupPlayerInputComponent) ----
 	void HandleMove(const FInputActionValue& Value);
@@ -295,10 +316,18 @@ protected:
 	void HandleReload(const FInputActionValue& Value);
 	void HandleAimStarted(const FInputActionValue& Value);
 	void HandleFlashlightToggle(const FInputActionValue& Value);
+	void HandleSelectRifle(const FInputActionValue& Value);
+	void HandleSelectKnife(const FInputActionValue& Value);
+	void HandleSelectGrenade(const FInputActionValue& Value);
+	void HandleQuickSwapWeapon(const FInputActionValue& Value);
 
 	/** Bound to ACharacter::LandedDelegate in BeginPlay (landing noise hook). */
 	UFUNCTION()
 	void HandleLanded(const FHitResult& Hit);
+
+	/** Per-tick: consume weapon-component body-action cues and hand the pose
+	 *  back to the slot's anim blueprint when a body clip ends. */
+	void UpdateWorldShadow();
 
 	/** Crouch()/UnCrouch() from toggle+hold state. */
 	void ApplyCrouchState();
@@ -328,6 +357,36 @@ private:
 	bool bLastNoiseLoud = false;
 	FRCDeathPayload DeathPayload;
 
+	/** World-body held item meshes (player only, WorldSpaceRepresentation). */
+	UPROPERTY()
+	TObjectPtr<UStaticMeshComponent> WorldShadowKnife = nullptr;
+	UPROPERTY()
+	TObjectPtr<UStaticMeshComponent> WorldShadowGrenade = nullptr;
+	/** Body anim blueprints: rifle locomotion vs unarmed (knife / grenade). */
+	UPROPERTY()
+	TSubclassOf<UAnimInstance> RifleBodyAnimClass = nullptr;
+	UPROPERTY()
+	TSubclassOf<UAnimInstance> UnarmedBodyAnimClass = nullptr;
+	/** Active body anim blueprint (so the swap only happens on change). */
+	UPROPERTY()
+	TSubclassOf<UAnimInstance> CurrentBodyAnimClass = nullptr;
+	/** True while a body one-shot clip (reload / swing / throw) owns the pose;
+	 *  the slot's locomotion blueprint is restored when the clip ends. */
+	bool bBodyActionActive = false;
+	/** World time at which the current body clip stops owning the pose. */
+	double BodyActionUntil = 0.0;
+	/** Last weapon-component body-action cue consumed. */
+	int32 LastWorldBodyActionSerial = 0;
+	/** World-body one-shot clips (unarmed attack for knife/throw, rifle reload). */
+	UPROPERTY()
+	TObjectPtr<UAnimationAsset> BodyReloadAnim = nullptr;
+	UPROPERTY()
+	TObjectPtr<UAnimationAsset> BodyKnifeAttackAnim = nullptr;
+	UPROPERTY()
+	TObjectPtr<UAnimationAsset> BodyGrenadeThrowAnim = nullptr;
+	/** Slot last applied to the world body (for change detection). */
+	ERCWeaponSlot WorldShadowSlot = ERCWeaponSlot::Rifle;
+	bool bWorldShadowSlotValid = false;
 	/** Viewmodel debug logger: writes camera/hand/body/gun directions to a
 	 *  per-launch text file under Saved/RCDebug/ so alignment issues can be
 	 *  pinpointed from the numbers. Emits one line every ~0.5 s. */

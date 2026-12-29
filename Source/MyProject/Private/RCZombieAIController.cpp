@@ -9,6 +9,7 @@
 
 #include "RCZombieBrain.h"
 #include "RCZombieCharacter.h"
+#include "RCZombieSpawner.h"
 #include "RCCoverZone.h"
 #include "RCNoiseSubsystem.h"
 #include "URCBalanceData.h"
@@ -90,13 +91,12 @@ void ARCZombieAIController::OnPossess(APawn* InPawn)
 	SubscribeNoise();
 	BindPawnDamage(InPawn);
 
-	// Wake-on-spawn: the battlefield starts hot — feed the player as an initial
-	// sight stimulus so the horde engages immediately instead of waiting for
-	// the narrow 35-degree vision cone to catch them.
-	if (APawn* PlayerPawn = UGameplayStatics::GetPlayerPawn(GetWorld(), 0))
-	{
-		Brain->NotifySight(PlayerPawn, true, PlayerPawn->GetActorLocation());
-	}
+	// Wake-on-spawn: deferred to the first Tick. The spawner assigns
+	// bAlwaysChase AFTER SpawnActor (possession happens inside SpawnActor), so
+	// at this point the controller cannot tell a stealthy horde member from a
+	// free-roaming zombie. Tick() resolves it: horde members wait for real
+	// sight (or an already-raised alarm), everything else wakes immediately.
+	bWakeStimulusPending = true;
 }
 
 void ARCZombieAIController::OnUnPossess()
@@ -116,6 +116,23 @@ void ARCZombieAIController::EndPlay(EEndPlayReason::Type EndPlayReason)
 void ARCZombieAIController::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
+	if (bWakeStimulusPending)
+	{
+		bWakeStimulusPending = false;
+		// Stealth contract: a horde member waits for a real sighting (or the
+		// global alarm) instead of being handed the player at spawn. Anything
+		// else (free-roaming / test zombies) keeps the hot wake.
+		if (!IsHordeMember() || IsHordeAlarmed())
+		{
+			if (APawn* PlayerPawn = UGameplayStatics::GetPlayerPawn(GetWorld(), 0))
+			{
+				if (IsValidTarget(PlayerPawn))
+				{
+					Brain->NotifySight(PlayerPawn, true, PlayerPawn->GetActorLocation());
+				}
+			}
+		}
+	}
 	if (Brain)
 	{
 		Brain->TickBrain(DeltaTime);
@@ -245,12 +262,16 @@ AActor* ARCZombieAIController::GetTargetActor() const
 
 void ARCZombieAIController::PollManualSight(float DeltaTime)
 {
+	// Stealth phase polls slower (0.25 s): an unalarmed horde only raycasts
+	// candidates when one is actually inside sight range, so the extra latency
+	// is imperceptible while cutting the scan cost.
+	const bool bStealth = IsHordeMember() && !IsHordeAlarmed();
 	ManualSightPollLeft = FMath::Max(0.0f, ManualSightPollLeft - DeltaTime);
 	if (ManualSightPollLeft > 0.0f)
 	{
 		return;
 	}
-	ManualSightPollLeft = 0.15f;
+	ManualSightPollLeft = bStealth ? 0.25f : 0.15f;
 	APawn* ControlledPawn = GetPawn();
 	UWorld* World = GetWorld();
 	if (!Brain || !ControlledPawn || !World)
@@ -258,6 +279,17 @@ void ARCZombieAIController::PollManualSight(float DeltaTime)
 		return;
 	}
 
+	// Horde scale: once a live prey target is already held, refresh it directly
+	// instead of scanning every pawn in the world every poll.
+	if (AActor* Existing = Brain->GetTarget())
+	{
+		if (IsValidTarget(Existing))
+		{
+			Brain->NotifySight(Existing, true, Existing->GetActorLocation());
+		}
+		LastSighting = nullptr;
+		return;
+	}
 	AActor* BestTarget = nullptr;
 	float BestDistSq = BIG_NUMBER;
 	for (TActorIterator<APawn> It(World); It; ++It)
@@ -272,19 +304,79 @@ void ARCZombieAIController::PollManualSight(float DeltaTime)
 		{
 			continue;
 		}
-		// Chase-any-distance: acquire nearest prey regardless of sight
-		// range, facing cone, or LOS. IsValidTarget keeps the prey filter
-		// and the safe-zone sanctuary rule.
+		if (bStealth)
+		{
+			// STEALTH: real sight only. CheckTargetVisible is the full gate:
+			// cover-aware sight range (18 m open / 5.5 m covered), the facing
+			// vision cone, and an unobstructed ECC_Visibility world line trace
+			// to the prey's chest. IsValidTarget still applies the prey filter
+			// and the safe-zone sanctuary rule.
+			if (!IsValidTarget(Candidate) || !CheckTargetVisible(Candidate))
+			{
+				continue;
+			}
+			BestTarget = Candidate;
+			BestDistSq = DistSq;
+			continue;
+		}
+		// Alarmed / non-horde path unchanged: nearest valid prey, any distance.
 		if (IsValidTarget(Candidate))
 		{
 			BestTarget = Candidate;
 			BestDistSq = DistSq;
 		}
 	}
+	LastSighting = BestTarget;
 	if (BestTarget)
 	{
+		if (bStealth)
+		{
+			// The first zombie that genuinely sees the player raises the
+			// global alarm (wolf -> howl, humanoid -> horde scream) and the
+			// whole horde starts rushing on its next tick.
+			ReportHordeSighting(BestTarget);
+		}
 		Brain->NotifySight(BestTarget, true, BestTarget->GetActorLocation());
 	}
+}
+
+bool ARCZombieAIController::IsHordeMember() const
+{
+	if (const ARCZombieCharacter* Zombie = Cast<ARCZombieCharacter>(GetPawn()))
+	{
+		return Zombie->IsAlwaysChase();
+	}
+	return false;
+}
+
+bool ARCZombieAIController::IsHordeAlarmed() const
+{
+	// Fail open without a spawner (editor preview / isolated test map): no
+	// alarm source means the old always-chase behaviour is preserved.
+	if (const UWorld* World = GetWorld())
+	{
+		if (const URCZombieSpawner* Spawner = URCZombieSpawner::Get(World))
+		{
+			return Spawner->IsHordeAlarmed();
+		}
+	}
+	return true;
+}
+
+void ARCZombieAIController::ReportHordeSighting(AActor* SpottedActor)
+{
+	UWorld* World = GetWorld();
+	URCZombieSpawner* Spawner = World ? URCZombieSpawner::Get(World) : nullptr;
+	APawn* ControlledPawn = GetPawn();
+	if (!Spawner || !ControlledPawn || Spawner->IsHordeAlarmed())
+	{
+		return; // Global event: only the FIRST genuine sighting does anything.
+	}
+	const ARCZombieCharacter* Zombie = Cast<ARCZombieCharacter>(ControlledPawn);
+	const EZombieKind Kind = Zombie ? Zombie->ZombieKind : EZombieKind::Walker;
+	// Wolf spotter -> wolf howl instead of the humanoid mob scream.
+	Spawner->RaiseHordeAlarm(Kind, ControlledPawn->GetActorLocation());
+	(void)SpottedActor;
 }
 
 bool ARCZombieAIController::IsPreyActor(AActor* Actor) const
@@ -447,7 +539,25 @@ void ARCZombieAIController::HandleTargetPerceptionUpdated(AActor* Actor, FAIStim
 	const FAISenseID DamageID = UAISense::GetSenseID<UAISense_Damage>();
 	if (Stimulus.Type == SightID)
 	{
-		Brain->NotifySight(Actor, Stimulus.WasSuccessfullySensed(), Stimulus.StimulusLocation);
+		if (Stimulus.WasSuccessfullySensed())
+		{
+			// Engine perception is the second sight path: a horde member that
+			// senses the player here also raises the global alarm.
+			if (IsHordeMember() && !IsHordeAlarmed() && IsValidTarget(Actor))
+			{
+				ReportHordeSighting(Actor);
+			}
+			Brain->NotifySight(Actor, true, Stimulus.StimulusLocation);
+			return;
+		}
+		// Stealth contract: losing sight of the player must NOT drop a horde
+		// member into a chase-less idle while the alarm is up, and it must not
+		// demote an unalarmed one into investigating a phantom. Only pass the
+		// loss through for non-horde zombies (their FSM handles it).
+		if (!IsHordeMember())
+		{
+			Brain->NotifySight(Actor, false, Stimulus.StimulusLocation);
+		}
 	}
 	else if (Stimulus.Type == HearingID)
 	{
@@ -483,6 +593,12 @@ void ARCZombieAIController::HandlePawnDamaged(AActor* DamagedActor, float Damage
 	const FVector Loc = DamageCauser
 		? DamageCauser->GetActorLocation()
 		: DamagedActor->GetActorLocation();
+	// Being shot is a discovery: a horde member that takes damage from the
+	// player raises the global alarm just like a sighting does.
+	if (IsHordeMember() && !IsHordeAlarmed() && IsValidTarget(DamageCauser))
+	{
+		ReportHordeSighting(DamageCauser);
+	}
 	Brain->NotifyDamaged(DamageCauser, Loc);
 	(void)Damage;
 	(void)DamageType;

@@ -42,6 +42,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "RC|Input") UInputAction* GetMapAction() const { return MapAction; }
 	UFUNCTION(BlueprintPure, Category = "RC|Input") UInputAction* GetFireAction() const { return FireAction; }
 	UFUNCTION(BlueprintPure, Category = "RC|Input") UInputAction* GetAimAction() const { return AimAction; }
+	UFUNCTION(BlueprintPure, Category = "RC|Input") UInputAction* GetSelectRifleAction() const { return SelectRifleAction; }
+	UFUNCTION(BlueprintPure, Category = "RC|Input") UInputAction* GetSelectKnifeAction() const { return SelectKnifeAction; }
+	UFUNCTION(BlueprintPure, Category = "RC|Input") UInputAction* GetSelectGrenadeAction() const { return SelectGrenadeAction; }
+	UFUNCTION(BlueprintPure, Category = "RC|Input") UInputAction* GetQuickSwapWeaponAction() const { return QuickSwapWeaponAction; }
 
 	// Action ids: Sprint, CrouchToggle, CrouchHold, Jump, Interact, Reload,
 	// Flashlight, Watch, Map, Fire, Aim.
@@ -102,6 +106,14 @@ protected:
 	TObjectPtr<UInputAction> FireAction = nullptr;
 	UPROPERTY(Transient)
 	TObjectPtr<UInputAction> AimAction = nullptr;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> SelectRifleAction = nullptr;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> SelectKnifeAction = nullptr;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> SelectGrenadeAction = nullptr;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> QuickSwapWeaponAction = nullptr;
 
 	// Keeps every action reachable for GC; the per-action members above are typed conveniences.
 	UPROPERTY(Transient)

@@ -20,8 +20,14 @@ LoudThresholdRadius,28.0
 NoiseMeterDecayTime,2.0
 ZombieWanderSpeed,1.1
 ZombieInvestigateSpeed,2.2
-ZombieChaseSpeed,3.1
-WolfChaseSpeed,12.0
+ZombieChaseSpeed,7.25
+ZombieChaseSpeedRunner,8.7
+ZombieChaseSpeedBrute,10.15
+WolfChaseSpeed,13.05
+HordeChaseMultWalker,1.25
+HordeChaseMultRunner,1.5
+HordeChaseMultBrute,1.75
+HordeChaseMultWolf,2.25
 ZombieSightRange,18.0
 ZombieSightHalfAngle,35.0
 ZombieSightCovered,5.5

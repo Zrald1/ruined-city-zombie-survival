@@ -27,6 +27,10 @@ void URCInputBuilder::Deinitialize()
 	MapAction = nullptr;
 	FireAction = nullptr;
 	AimAction = nullptr;
+	SelectRifleAction = nullptr;
+	SelectKnifeAction = nullptr;
+	SelectGrenadeAction = nullptr;
+	QuickSwapWeaponAction = nullptr;
 	ActionsById.Empty();
 	DefaultKeys.Empty();
 	CurrentKeys.Empty();
@@ -48,6 +52,10 @@ void URCInputBuilder::BuildActions()
 	MapAction = MakeAction(TEXT("Map"));
 	FireAction = MakeAction(TEXT("Fire"));
 	AimAction = MakeAction(TEXT("Aim"));
+	SelectRifleAction = MakeAction(TEXT("SelectRifle"));
+	SelectKnifeAction = MakeAction(TEXT("SelectKnife"));
+	SelectGrenadeAction = MakeAction(TEXT("SelectGrenade"));
+	QuickSwapWeaponAction = MakeAction(TEXT("QuickSwapWeapon"));
 
 	DefaultKeys.Add(TEXT("Sprint"), EKeys::LeftShift);
 	DefaultKeys.Add(TEXT("CrouchToggle"), EKeys::C);
@@ -60,6 +68,10 @@ void URCInputBuilder::BuildActions()
 	DefaultKeys.Add(TEXT("Map"), EKeys::M);
 	DefaultKeys.Add(TEXT("Fire"), EKeys::LeftMouseButton);
 	DefaultKeys.Add(TEXT("Aim"), EKeys::RightMouseButton);
+	DefaultKeys.Add(TEXT("SelectRifle"), EKeys::One);
+	DefaultKeys.Add(TEXT("SelectKnife"), EKeys::Two);
+	DefaultKeys.Add(TEXT("SelectGrenade"), EKeys::Three);
+	DefaultKeys.Add(TEXT("QuickSwapWeapon"), EKeys::Q);
 
 	ResetToDefaults();
 }
@@ -86,7 +98,8 @@ TArray<FName> URCInputBuilder::GetAllActionIds() const
 	return {
 		TEXT("Sprint"), TEXT("CrouchToggle"), TEXT("CrouchHold"), TEXT("Jump"),
 		TEXT("Interact"), TEXT("Reload"), TEXT("Flashlight"), TEXT("Watch"),
-		TEXT("Map"), TEXT("Fire"), TEXT("Aim")
+		TEXT("Map"), TEXT("Fire"), TEXT("Aim"), TEXT("SelectRifle"),
+		TEXT("SelectKnife"), TEXT("SelectGrenade"), TEXT("QuickSwapWeapon")
 	};
 }
 

@@ -20,6 +20,7 @@
 
 class ACharacter;
 class ARCZombieCharacter;
+class USoundWave;
 
 /** HUD/objectives feed: alive + totals. Broadcast only when a value changes. */
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnRCZombieCountsChanged,
@@ -90,6 +91,54 @@ public:
 
 	/** Fetch the spawner for a world (null outside game worlds). */
 	static URCZombieSpawner* Get(const UWorld* World);
+
+	/**
+	 * Near-spawn telemetry, ONE helper shared by EVERY zombie spawn path
+	 * (wave / marker / pool / defense / throw / thrower). Computes the
+	 * horizontal distance to player pawn 0 and logs
+	 *   ZombieSpawn: path=%s kind=%d dist_m=%.1f
+	 * ONLY when that distance is under 25 m; silent otherwise, so the common
+	 * case costs one subtract and one compare. Static + world-parameterised so
+	 * ARCSpawnDirector and URCThrowerSubsystem can call it without resolving
+	 * the spawner subsystem.
+	 */
+	static void LogSpawnProximity(const UWorld* World, const TCHAR* Path, EZombieKind Kind,
+		const FVector& Location);
+
+	/**
+	 * STREET-LEVEL SPAWN GATE (rooftop guard), shared by EVERY zombie spawn
+	 * path (horde wave, CSV/marker scatter + home, pooled re-acquire, defense
+	 * wave, thrown-zombie landing). ProjectPointToNavigation returns the
+	 * CLOSEST navmesh point regardless of connectivity, and the city's
+	 * NavMeshBoundsVolume is 8 m tall from the ground, so a flat rooftop of a
+	 * low filler building holds real navmesh polygons: a ground candidate next
+	 * to such a building can snap UP onto its roof and strand the zombie.
+	 *
+	 * Returns true only when the point is on STREET level:
+	 *   - a downward trace (from 50 cm above the point, 400 cm reach) hits a
+	 *     walkable floor (ImpactNormal.Z >= 0.5),
+	 *   - the floor is within +/-150 cm of z = 0 (the city plane is flat z=0,
+	 *     roads are thin slabs at z~5 cm, so nothing legal is higher), and
+	 *   - the floor actor is not building geometry (RC_Building_* /
+	 *     RC_Landmark_* name or label, or a mesh under
+	 *     /Game/RuinedCity/Buildings/ outside .../Enterable/, whose ground
+	 *     floor is a legal street-level interior).
+	 *
+	 * OutWhy (optional) receives a short reason token for telemetry.
+	 * Accepts a capsule CENTRE or a floor point: the trace finds the floor
+	 * below either. Rooftop THROWER pawns are exempt (they belong on roofs).
+	 */
+	static bool IsAtGroundLevel(const UWorld* World, const FVector& LocationUE,
+		FString* OutWhy = nullptr);
+
+	/**
+	 * Rate-limited roof-reject telemetry, LogSpawnProximity style:
+	 *   ZombieSpawn: path=%s roof_reject=1 z=%.0f dist_m=%.1f why=%s suppressed=%d
+	 * Logs at most one line per second per path so a fully blocked summon area
+	 * cannot flood the log, and reports how many lines were suppressed.
+	 */
+	static void LogGroundReject(const UWorld* World, const TCHAR* Path,
+		const FVector& LocationUE, const FString& Why);
 
 	/** Absolute editor path of the canonical Hordes.csv (ProjectContentDir-based). */
 	UFUNCTION(BlueprintCallable, Category = "RC|Horde")
@@ -210,10 +259,94 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "RC|Horde")
 	bool ReloadHordesCSV();
 
+public:
+	// ---- Endless running horde (every 10 s: 100 zombies, hard alive cap) ----
+	/** Hard cap on live zombies (frame-rate guard, tunable). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Horde", meta = (ClampMin = "1"))
+	int32 MaxAliveHorde = 150;
+	/** Zombies requested per wave (capped by MaxAliveHorde - alive). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Horde", meta = (ClampMin = "1"))
+	int32 HordeWaveSize = 100;
+	/** Seconds between waves (first wave fires one interval after start). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Horde", meta = (ClampMin = "1.0"))
+	float HordeWaveInterval = 10.0f;
+	/** Kills needed to win the run. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Horde", meta = (ClampMin = "1"))
+	int32 HordeKillTarget = 10000;
+	/** Nearest/farthest spawn ring radius around the player (cm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Horde", meta = (ClampMin = "500.0"))
+	float HordeSpawnMinRadiusCm = 3000.0f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Horde", meta = (ClampMin = "1000.0"))
+	float HordeSpawnMaxRadiusCm = 8000.0f;
+	/** Horde wave bodies spawn in small batches on this cadence (anti-hitch). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Horde", meta = (ClampMin = "0.05"))
+	float HordeSpawnInterval = 0.2f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Horde", meta = (ClampMin = "1"))
+	int32 HordeBatchPerTick = 6;
+	/** Corpse cleanup time for horde zombies (s). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Horde", meta = (ClampMin = "0.5"))
+	float HordeCorpseLifeSpan = 5.0f;
+	/** Fraction of each wave that are wolves. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Horde", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float HordeWolfFraction = 0.2f;
+	/** Safe-zone clearance for horde spawns (cm beyond the zone box). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Horde", meta = (ClampMin = "0.0"))
+	float HordeSafeZoneMarginCm = 400.0f;
+	/**
+	 * Hard player-clearance floor (cm, horizontal) that NO spawn path may
+	 * violate: horde wave ring (it is also the ring's own minimum radius),
+	 * validator nudges, CSV/marker scatter, the home last resort and the
+	 * pooled re-acquire teleport. 15 m keeps a zombie out of melee/visual
+	 * range even when the tunables above are misconfigured or every candidate
+	 * has to be nudged onto the navmesh.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Horde", meta = (ClampMin = "1000.0"))
+	float HordeSpawnHardMinRadiusCm = 1500.0f;
+
+	/** True once the kill target has been reached (spawning stops, HUD banner). */
+	UFUNCTION(BlueprintPure, Category = "RC|Horde")
+	bool IsHordeVictory() const { return bHordeVictory; }
+
+	/** Kills required to win (for the HUD counter). */
+	UFUNCTION(BlueprintPure, Category = "RC|Horde")
+	int32 GetHordeKillTarget() const { return HordeKillTarget; }
+
+	/** Zombies still queued from the current wave. */
+	UFUNCTION(BlueprintPure, Category = "RC|Horde")
+	int32 GetPendingHordeSpawns() const { return PendingHordeSpawns; }
+
+	// ---- Stealth phase + global horde alarm ----
+	/**
+	 * Stealth-then-alarm contract. Every spawner-owned zombie is a horde member
+	 * (bAlwaysChase). Until the alarm is raised they are in the SNEAK phase:
+	 * they wander near their home and only acquire the player through real
+	 * sight (range + facing cone + unobstructed line trace). The FIRST zombie
+	 * that genuinely sees the player calls RaiseHordeAlarm(); from that moment
+	 * EVERY alive horde member permanently chases (the brain's
+	 * TickPermanentChase rush), including zombies spawned later.
+	 */
+	UFUNCTION(BlueprintPure, Category = "RC|Horde")
+	bool IsHordeAlarmed() const { return bHordeAlarmRaised; }
+
+	/**
+	 * Raise the global horde alarm (latches for the run; ignored when already
+	 * raised, so exactly one sound is ever played). SpotterKind picks the
+	 * sound: Wolf -> sfx_wolf_howl, any humanoid -> sfx_horde_alert. Location
+	 * is the spotter's position (logged; the cue itself plays 2D so it is
+	 * always fully audible wherever the player is).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "RC|Horde")
+	void RaiseHordeAlarm(EZombieKind SpotterKind, const FVector& Location);
+
+	/** Loudness of the 2D alarm cue (the user asked for a LOUD alarm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Horde", meta = (ClampMin = "0.0", ClampMax = "4.0"))
+	float HordeAlarmVolume = 1.6f;
+
 protected:
 	/** OnDestroyed backstop (bound per zombie; see header contract note). */
 	UFUNCTION()
 	void HandleZombieDestroyed(AActor* DestroyedActor);
+	// (kept protected; horde tunables above are public for HUD/BP readers)
 
 private:
 	UPROPERTY()
@@ -231,6 +364,14 @@ private:
 	int32 LastBroadcastAlive = -1;
 	int32 LastBroadcastSpawned = -1;
 	int32 LastBroadcastKilled = -1;
+
+	/** Global horde alarm (latched true for the run once raised). */
+	bool bHordeAlarmRaised = false;
+	/** Lazily loaded alarm cues (kept referenced so GC cannot collect them). */
+	UPROPERTY()
+	TObjectPtr<USoundWave> HordeAlertWave = nullptr;
+	UPROPERTY()
+	TObjectPtr<USoundWave> WolfHowlWave = nullptr;
 
 	FTimerHandle CullTimerHandle;
 	FRandomStream SpawnRng;
@@ -263,6 +404,58 @@ private:
 	void CullTick();
 	void SetCulled(FRCTrackedZombie& Entry, bool bCulled);
 	void MarkDead(AActor* DeadZombie);
+
+	// ---- Endless horde internals ----
+	/** Periodic driver: wave timer, batched spawning, reconcile, 5 s log. */
+	void HordeTick();
+	/** Reconcile tracked entries against destroyed/dead zombies (counts once). */
+	void ReconcileTracked();
+	/** Try to spawn one horde zombie 30-80 m from the player, out of view. */
+	ARCZombieCharacter* SpawnHordeZombie();
+	/** True when a point is inside/too close to any safe zone. */
+	bool IsNearSafeZone(UWorld* World, const FVector& Point) const;
+	/** Horizontal (XY) distance from a point to player pawn 0, cm
+	 *  (BIG_NUMBER when there is no player pawn). */
+	float PlayerHorizDistCm(const FVector& LocationUE) const;
+	/** Hard player-clearance floor gate: true when the point is at least
+	 *  HordeSpawnHardMinRadiusCm (horizontal) away from the player. Shared by
+	 *  every spawn path (horde ring, scatter, home resort, pool re-acquire). */
+	bool IsClearOfPlayer(const FVector& LocationUE) const;
+	/** Mix kind for a horde spawn index (wolves ~HordeWolfFraction). */
+	EZombieKind HordeKindForIndex(int32 Index) const;
+	/** Apply the per-zombie frame-cost budget (distance shadow off / tick thinning). */
+	void ApplyHordeBudget(ARCZombieCharacter* Zombie, const FVector& PlayerLoc, bool bImmediate) const;
+
+	/** -RCHordeShot: 45 s after start, aim the view at the nearest zombie and
+	 *  request FScreenshotRequest("RCHorde"). */
+	void HordeShotCapture();
+	FTimerHandle HordeShotHandle;
+
+	FTimerHandle HordeTimerHandle;
+	int32 PendingHordeSpawns = 0;
+	int32 HordeSpawnCounter = 0;
+	int32 HordeWaveIndex = 0;
+	/** World-seconds timestamp of the next wave (interval is wall-clock, never
+	 *  drift-accumulated by the driver timer's step). */
+	float HordeNextWaveTime = 0.0f;
+	float HordeLogTimer = 0.0f;
+	/** Per-wave spawn-attempt reject counters (logged once per wave). */
+	int32 HordeWaveRejectsNav = 0;
+	int32 HordeWaveRejectsOverlap = 0;
+	int32 HordeWaveRejectsGround = 0;
+	int32 HordeWaveRejectsOther = 0;
+	/** Roof / off-street-level rejects (IsAtGroundLevel): a candidate whose
+	 *  FINAL validated point sits on a building roof (the navmesh-projection
+	 *  island bug) or anywhere above street level. Logged per wave as roof=NN. */
+	int32 HordeWaveRejectsRoof = 0;
+	/** Closest horizontal distance (m) of any validated horde spawn this wave;
+	 *  0.0 = nothing spawned yet. Logged with the per-wave reject tally so
+	 *  "never closer than 15 m" is verifiable from the log alone. */
+	float HordeWaveMinDistM = 0.0f;
+	/** True while a wave's reject tally has not been logged yet. */
+	bool bHordeRejectLogPending = false;
+	bool bHordeVictory = false;
+	bool bHordeLoggedVictory = false;
 	int32 CountAlive() const;
 	int32 CountAliveForHorde(FName HordeId) const;
 	void BroadcastCounts(bool bForce);

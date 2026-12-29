@@ -34,4 +34,7 @@ private:
 	UPROPERTY()
 	TObjectPtr<UPointLightComponent> Glow = nullptr;
 	float BobPhase = 0.0f;
+	/** One-time grant guard: a second overlap before Destroy settles must not
+	 *  hand out a second magazine. */
+	bool bCollected = false;
 };

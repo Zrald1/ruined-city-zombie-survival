@@ -16,4 +16,8 @@ public:
 private:
 	void DrawScopeReticle(float CenterX, float CenterY, float Radius, float Alpha);
 	void DrawAmmoText(float X, float Y);
+	/** Endless horde readout: KILLS n / 10000, HORDE alive n, victory banner. */
+	void DrawHordeText();
+	/** Top-right player health bar (RCPlayerCharacter pawns only). */
+	void DrawHealthBar();
 };

@@ -68,6 +68,17 @@ CITY_EDGE_BAND_M = 3.0
 # Kinds whose whole job is to stop the player: always solid box geometry,
 # always blocking, never the hollow imported building shells.
 BLOCKING_WALL_KINDS = ("perimeter", "bunker", "barrier", "fence", "blastdoor")
+# Kinds that are NEVER replaced by a prototype box: every one of these is a
+# structure/dressing row that must come from the user's own 3D models (the
+# Tripo shells under Buildings/, the landmark skyscraper, or nothing at all).
+# When no imported mesh fits the row, the row is DROPPED (counted in the build
+# report so the CSV-vs-built tally still matches) and logged as
+# "Boxes: removed N rows".
+NO_BOX_KINDS = ("building", "ruin", "rubble", "pillar", "column", "cylinder",
+                "tank", "overhead", "boxcar", "prop")
+# ...except the fortified river-gate set pieces, which must stay readable as
+# solid geometry even without a model (GATE_TOWER_W/E and the gate walls).
+KEEP_BOX_ID_PREFIXES = ("GATE_",)
 # Minimum real-world thickness (m) for a blocking wall piece.
 MIN_BLOCKING_THICKNESS_M = 0.6
 
@@ -126,6 +137,241 @@ ENTERABLE_MIN_HEIGHT_FRACTION = 0.5
 ENTERABLE_REPORT = os.path.join(
     unreal.Paths.project_dir(), "Intermediate",
     "enterable_buildings_report.json")
+
+# ---------------------------------------------------------------------------
+# LANDMARK: the user's ruined skyscraper, placed as ONE BIG building.
+# ---------------------------------------------------------------------------
+# Imported by Content/Python/import_ruined_skyscraper.py (glTF via Interchange,
+# complex-as-simple collision so the broken openings stay solid per triangle).
+# It is placed as ONE BIG building at a grid-searched site whose footprint
+# (~41.5 x 35.5 m, 80 m tall) touches no road, escape-route point, spawn,
+# objective, cover or trap; the site nearest the player spawn (but >= 20 m
+# away) wins. Any row the footprint covers is skipped at build time ("just
+# clear some buildings") EXCEPT the containment kinds and GATE_/START_ rows.
+LANDMARK_DIR = BUILDING_DIR + "/Landmark"
+LANDMARK_NAME = "SM_RuinedSkyscraper"          # tower 1 (kept: existing logs)
+LANDMARK_ASSET = "%s/%s.%s" % (LANDMARK_DIR, LANDMARK_NAME, LANDMARK_NAME)
+# Where the second tower's asset lives (import_ruined_skyscraper.py).
+LANDMARK2_NAME = "SM_AbandonedSkyscraper"
+LANDMARK2_ASSET = "%s/%s.%s" % (LANDMARK_DIR, LANDMARK2_NAME, LANDMARK2_NAME)
+# Third landmark: the user's abandoned gas station. Placed BESIDE the escape
+# route 25-60 m ahead of the player spawn, fronting a road like a real
+# station, UNIFORM scale, per-poly collision so the player can walk in.
+# NOTE the scale is uniform, so the 8 m target height also drives the
+# footprint: the source mesh measures 1.0 x 0.82 x 0.39 (x, z, height), so
+# scale = 800/39 ~ 20.5 -> a ~20.5 x 16.8 m forecourt, 8 m tall. That is why
+# the road-proximity limit below is measured centre-to-centreline and is
+# generous: the lane itself (plus clearance) is still kept clear.
+LANDMARK3_NAME = "SM_AbandonedGasStation"
+LANDMARK3_ASSET = "%s/%s.%s" % (LANDMARK_DIR, LANDMARK3_NAME, LANDMARK3_NAME)
+LANDMARK3_TARGET_HEIGHT_M = 8.0
+# "ahead of the player spawn" window, measured along ESCAPE_ROUTE from the
+# spawn polyline start (layout metres of route walked).
+LANDMARK3_MIN_AHEAD_M = 25.0
+LANDMARK3_MAX_AHEAD_M = 60.0
+LANDMARK3_IDEAL_AHEAD_M = 0.5 * (LANDMARK3_MIN_AHEAD_M +
+                                 LANDMARK3_MAX_AHEAD_M)
+# A real station sits on a forecourt beside a road: the site centre must be
+# within this distance of some road CENTERLINE (the lane itself is still kept
+# clear by LANDMARK_ROAD_CLEARANCE_M). Sized for the uniform-scale footprint:
+# with a ~10 m half extent the centre can never be closer than ~16 m to a
+# centreline, so 26 m is "fronting the road" for this mesh.
+LANDMARK3_ROAD_NEAR_M = 26.0
+# Minimum gap to the two towers' footprints so the station never clips them.
+LANDMARK3_TOWER_GAP_M = 4.0
+# Which side of the station mesh is the open forecourt side, as a yaw offset
+# from local +X (0 = the open side faces the road when yaw points +X at it).
+LANDMARK3_OPENING_OFFSET_DEG = 0.0
+# Fourth landmark: the user's dilapidated building (imported by
+# import_ruined_skyscraper.py as SM_DilapidatedBuilding). ONE mesh, ONE node,
+# nearly SQUARE plan: the glTF bounds are min=(-0.406, 0, -0.424)
+# max=(0.406, 1.0, 0.424), i.e. a ~0.81 x 0.85 m footprint and 1.0 m tall.
+# glTF is metres and Unreal is centimetres, so the importer lands it at
+# ~81 x 85 x 100 cm; a UNIFORM scale derived from the measured bounds height
+# to a 40 m target therefore puts it on a ~33 x 34 m footprint - exactly ONE
+# city block, i.e. between the enterable structures and the two towers.
+# It REPLACES the building rows under its footprint (see landmark_site4) -
+# the user asked for the new building to stand on top of what is already
+# there, so no empty lot is required.
+LANDMARK4_NAME = "SM_DilapidatedBuilding"
+LANDMARK4_ASSET = "%s/%s.%s" % (LANDMARK_DIR, LANDMARK4_NAME, LANDMARK4_NAME)
+LANDMARK4_TARGET_HEIGHT_M = 40.0
+# Height ladder (mid-rise), applied only when the full height cannot be
+# narrowed into a legal site - same shape as LANDMARK2_HEIGHT_STEPS_M.
+LANDMARK4_HEIGHT_STEPS_M = (45.0, 40.0, 35.0)
+# Minimum footprint gap (m) to EVERY earlier landmark (tower 1, tower 2, gas
+# station) so the fourth landmark never clips another landmark.
+LANDMARK4_MIN_GAP_T1_M = 25.0
+LANDMARK4_MIN_GAP_T2_M = 25.0
+LANDMARK4_MIN_GAP_T3_M = 25.0
+# Fifth landmark: the user's corner market (imported by
+# import_ruined_skyscraper.py as SM_CornerMarket). Single mesh / single node,
+# ~1.0 x 0.77 m footprint and 1.0 m tall in the source (~100 x 77 x 100 cm
+# after import). A market hall, not a tower: the height ladder tops out at
+# 18 m so the footprint stays ~18 x 14 m - one city block.
+LANDMARK5_NAME = "SM_CornerMarket"
+LANDMARK5_ASSET = "%s/%s.%s" % (LANDMARK_DIR, LANDMARK5_NAME, LANDMARK5_NAME)
+LANDMARK5_TARGET_HEIGHT_M = 15.0
+LANDMARK5_HEIGHT_STEPS_M = (18.0, 15.0, 12.0)
+# Minimum footprint gap (m) to EVERY earlier landmark (towers 1-2, gas
+# station, dilapidated building).
+LANDMARK5_MIN_GAP_T1_M = 25.0
+LANDMARK5_MIN_GAP_T2_M = 25.0
+LANDMARK5_MIN_GAP_T3_M = 25.0
+LANDMARK5_MIN_GAP_T4_M = 25.0
+# The pool of the USER'S OWN GLB building models that dress the generic
+# 'building' rows (landmark_site* placements keep priority). Order is
+# irrelevant - the row->mesh pick is a stable hash.
+#
+# UNIQUE LANDMARKS: the user's rule is "make sure to not and never duplicate
+# any existing glb buildings". The four landmark meshes SM_RuinedSkyscraper,
+# SM_AbandonedSkyscraper, SM_DilapidatedBuilding and SM_CornerMarket therefore
+# appear EXACTLY ONCE in the city - as their landmark placement - and are NOT
+# in this pool. Putting them here as well meant scaled-down copies of the same
+# distinctive towers stood in 157 filler rows and read as duplicate landmarks.
+#
+# Only the NON-landmark meshes stay in the pool (SM_CityBlockA, SM_CityTowerB
+# and SM_WarehouseRuin, imported from warehouse_lod1.glb by
+# import_ruined_skyscraper.py). Repetition of these is intended: modular filler
+# repeats while each landmark is a one-off. user_glb_pool_names() below ALSO
+# drops any name that is a LANDMARK_TOWERS entry with a warn(), so this pool can
+# never duplicate a landmark again even if either list is edited later.
+USER_GLB_POOL_NAMES = (
+    "SM_CityBlockA", "SM_CityTowerB", "SM_WarehouseRuin",
+)
+# --- Filler-pool distortion cap (the "melted building" fix) ---------------
+# Fitting a mesh to a row box with an UNBOUNDED per-axis scale turns a long or
+# tall row into a skewed slab whose roof becomes a long shallow ramp. UE's
+# WalkableFloorAngle defaults to ~45 deg, so such a roof is WALKABLE and
+# zombies/wolves simply walk up the melted building. The filler path therefore
+# caps the per-axis distortion: no axis may differ from the others by more
+# than FILLER_MAX_AXIS_DISTORTION (25%). A row that cannot be filled inside
+# that ratio keeps a smaller, naturally proportioned building centred in the
+# row (an empty lot is preferable to a melted one).
+FILLER_MAX_AXIS_DISTORTION = 1.25
+# Footprint aspect (long side / short side) above which a row that ALSO needs
+# more than the distortion cap is dropped outright instead of squeezed.
+FILLER_ASPECT_DROP = 2.2
+# Per-row yaw variety: a 90 degree quarter turn (the fit already accounts for
+# orientation) plus a small random yaw jitter so identical pool meshes never
+# line up exactly.
+FILLER_YAW_JITTER_DEG = 8.0
+# Existing per-row horizontal scale jitter (+/-15%), applied AFTER the clamp so
+# it can never reintroduce a melted shape.
+FILLER_XY_JITTER = 0.15
+# Target height in metres of tower 1. The Z scale is DERIVED from the measured
+# mesh bounds (never from an assumed pivot or unit convention):
+#     scale_z = LANDMARK_TARGET_HEIGHT_M * 100 / (bounds_max_z - bounds_min_z)
+LANDMARK_TARGET_HEIGHT_M = 80.0
+# Horizontal scale: metres of city per CENTIMETRE of source mesh. The imported
+# mesh measures 69.2 x 59.2 cm, so 0.60 puts it on a 41.5 x 35.5 m footprint -
+# big, but still able to stand in a city block (XY scale 60.0 in UE units).
+# The scale is deliberately NOT uniform: one factor cannot make a 1 m source
+# mesh both 80 m tall and ~40 m wide.
+LANDMARK_HORIZONTAL_M_PER_CM = 0.60
+# The landmark towers, in placement order. Each entry:
+#   name           asset name under Landmark/
+#   asset          full object path
+#   height_m       target height
+#   scale_xy       fixed horizontal scale (metres of city per mesh cm), or None
+#                  to derive a uniform scale from the target height and then
+#                  narrow it (see LANDMARK2_XY_NARROW_MAX) only when needed
+#   uniform_first  True -> try a UNIFORM scale first (height drives XY too) and
+#                  narrow XY (down to LANDMARK2_XY_NARROW_MAX of it) before
+#                  giving up; False -> fixed scale_xy
+#   min_gap_t1     minimum gap (m) to tower 1's footprint (None for tower 1)
+#   prefer_empty   True -> prefer a lot with no Tripo shell row; only remove
+#                  rows when no empty lot exists
+#   opposite_route True -> must sit on the opposite side of the escape route
+#   face_route     True -> turn the wide side (yaw 0/90) towards the route
+LANDMARK_TOWERS = (
+    {"name": LANDMARK_NAME, "asset": LANDMARK_ASSET, "height_m": 80.0,
+     "scale_xy": LANDMARK_HORIZONTAL_M_PER_CM * 100.0, "uniform_first": False,
+     "min_gap_t1": None, "prefer_empty": False, "opposite_route": False,
+     "face_route": False},
+    {"name": LANDMARK2_NAME, "asset": LANDMARK2_ASSET, "height_m": 65.0,
+     "scale_xy": None, "uniform_first": True, "min_gap_t1": 70.0,
+     "prefer_empty": True, "opposite_route": True, "face_route": True},
+    # Station: uniform scale to 8 m, beside the route 25-60 m ahead of the
+    # spawn, fronting a road (see landmark_site3).
+    {"name": LANDMARK3_NAME, "asset": LANDMARK3_ASSET,
+     "height_m": LANDMARK3_TARGET_HEIGHT_M, "scale_xy": None,
+     "uniform_first": True, "min_gap_t1": None, "prefer_empty": True,
+     "opposite_route": False, "face_route": True},
+    # Fourth landmark: the user's dilapidated building. prefer_empty is False
+    # ON PURPOSE - the building must REPLACE the rows under its footprint
+    # (those rows land in site["removed"] and are skipped at build time),
+    # which is the requested "replace existing there".
+    {"name": LANDMARK4_NAME, "asset": LANDMARK4_ASSET,
+     "height_m": LANDMARK4_TARGET_HEIGHT_M, "scale_xy": None,
+     "uniform_first": True, "min_gap_t1": LANDMARK4_MIN_GAP_T1_M,
+     "min_gap_t2": LANDMARK4_MIN_GAP_T2_M,
+     "min_gap_t3": LANDMARK4_MIN_GAP_T3_M,
+     "prefer_empty": False, "opposite_route": False, "face_route": False},
+    # Fifth landmark: the user's corner market. Same replace-existing
+    # semantics as the dilapidated building (prefer_empty False).
+    {"name": LANDMARK5_NAME, "asset": LANDMARK5_ASSET,
+     "height_m": LANDMARK5_TARGET_HEIGHT_M, "scale_xy": None,
+     "uniform_first": True, "min_gap_t1": LANDMARK5_MIN_GAP_T1_M,
+     "min_gap_t2": LANDMARK5_MIN_GAP_T2_M,
+     "min_gap_t3": LANDMARK5_MIN_GAP_T3_M,
+     "min_gap_t4": LANDMARK5_MIN_GAP_T4_M,
+     "prefer_empty": False, "opposite_route": False, "face_route": False},
+)
+
+
+def landmark_mesh_names():
+    """Asset names of every LANDMARK_TOWERS mesh (the one-off landmarks)."""
+    return set(str(spec["name"]) for spec in LANDMARK_TOWERS)
+
+
+def user_glb_pool_names():
+    """Filler-pool mesh names, with landmarks removed (dedupe-by-construction).
+
+    The landmark meshes must exist EXACTLY ONCE in the city (their landmark
+    placement), so a landmark name may never also be a filler mesh. Rather than
+    trusting USER_GLB_POOL_NAMES to stay clean, every name that is also a
+    LANDMARK_TOWERS entry (or the gas station, which is a landmark too) is
+    dropped here with a warning. Called at load time from Meshes().
+    """
+    landmarks = landmark_mesh_names() | set([LANDMARK3_NAME])
+    keep = []
+    for name in USER_GLB_POOL_NAMES:
+        if name in landmarks:
+            warn("user GLB pool: %s is a LANDMARK mesh and is dropped from "
+                 "the filler pool (a landmark must exist exactly once, as its "
+                 "landmark placement)" % name)
+            continue
+        keep.append(name)
+    return tuple(keep)
+
+
+# Tower 2: how far the horizontal scale may be narrowed below the uniform
+# (height-derived) one before the height is lowered instead. Reused by the
+# fourth landmark (landmark_site4), which follows the same uniform-first
+# scale ladder.
+LANDMARK2_XY_NARROW_MAX = 0.65
+# Tower 2 height ladder, applied only when the full height cannot be narrowed
+# into a legal site.
+LANDMARK2_HEIGHT_STEPS_M = (65.0, 60.0, 55.0, 50.0)
+# Report written by import_ruined_skyscraper.py (optional; the bounds are
+# always re-measured from the loaded mesh, the report is only logged).
+LANDMARK_REPORT = os.path.join(
+    unreal.Paths.project_dir(), "Intermediate",
+    "ruined_skyscraper_report.json")
+# Hard cap on the footprint half-extents (m). If the imported mesh is more
+# sprawling than this the landmark is skipped rather than dropped on a street.
+LANDMARK_MAX_HALF_EXTENT_M = 40.0
+# Clearances (m) around the landmark footprint, per side:
+#   roads : lane half-width + this   (no lane gets pinched)
+#   route : the MAIN_* polyline plus this (the verified escape route)
+#   points: spawns / objectives / covers / traps keep-out
+LANDMARK_ROAD_CLEARANCE_M = 1.5
+LANDMARK_ROUTE_CLEARANCE_M = 2.0
+LANDMARK_POINT_CLEARANCE_M = 2.0
+# Other building rows whose footprint is closer than this to the landmark are
+# removed (a sub-metre gap would leave a sliver nobody can walk through).
+LANDMARK_OVERLAP_MARGIN_M = 1.0
 
 # Interior lurkers WITHOUT touching Hordes.csv.
 # validate_layout.py pins Hordes.csv to EXACTLY 7 rows and a total COUNT of 40,
@@ -495,6 +741,45 @@ def enterable_collision_ok(mesh):
     return "COMPLEX_AS_SIMPLE" in str(got).upper()
 
 
+def mesh_complex_as_simple(mesh):
+    """True when the mesh collides as its own render triangles (per-poly).
+
+    Same read order the import scripts verify with, and a NAME check on the
+    flag: `get_collision_complexity()` may hand back an int on some builds, and
+    a strict enum comparison would then reject a perfectly good mesh (that is
+    what silently blocked the landmark on the first run).
+    """
+    got = None
+    setup = None
+    try:
+        setup = mesh.get_editor_property("body_setup")
+    except Exception:
+        setup = None
+    if setup is not None:
+        try:
+            got = setup.get_editor_property("collision_trace_flag")
+        except Exception:
+            got = None
+    if got is None:
+        try:
+            sub = unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem)
+            if sub is not None:
+                got = sub.get_collision_complexity(mesh)
+        except Exception:
+            got = None
+    if got is None:
+        for prop in ("collision_trace_flag", "collision_complexity"):
+            try:
+                got = mesh.get_editor_property(prop)
+                break
+            except Exception:
+                continue
+    if got is None:
+        return False
+    name = str(getattr(got, "name", None) or got).upper()
+    return "COMPLEX_AS_SIMPLE" in name
+
+
 def load_enterable_report():
     """Import measurement report (may be absent; {} then)."""
     try:
@@ -855,6 +1140,75 @@ class Meshes(object):
                      "Content/Python/import_enterable_buildings.py)" % name)
                 continue
             self.enterables[name] = info
+        # LANDMARKS: the user's two BIG skyscrapers
+        # (import_ruined_skyscraper.py imports both). Optional: when an asset
+        # is missing (or has no per-poly collision) that tower is simply not
+        # placed and every other row keeps the ordinary treatment.
+        self.landmark = None            # tower 1 (kept: existing code reads it)
+        self.landmark2 = None           # tower 2
+        self.landmark3 = None           # abandoned gas station
+        self.landmark4 = None           # dilapidated building (4th landmark)
+        self.landmark5 = None           # corner market (5th landmark)
+        for attr, spec in (("landmark", LANDMARK_TOWERS[0]),
+                           ("landmark2", LANDMARK_TOWERS[1]),
+                           ("landmark3", LANDMARK_TOWERS[2]),
+                           ("landmark4", LANDMARK_TOWERS[3]),
+                           ("landmark5", LANDMARK_TOWERS[4])):
+            lm_mesh = load_asset_quiet(spec["asset"])
+            if lm_mesh is None:
+                warn("landmark mesh %s missing; that tower is skipped (run "
+                     "Content/Python/import_ruined_skyscraper.py)"
+                     % spec["asset"])
+                continue
+            info = enterable_bounds(lm_mesh)
+            if info is None or not mesh_complex_as_simple(lm_mesh):
+                warn("%s has no complex-as-simple collision or no bounds; it "
+                     "is NOT used as a landmark (re-run "
+                     "Content/Python/import_ruined_skyscraper.py)"
+                     % spec["asset"])
+                continue
+            info["mesh"] = lm_mesh
+            info["name"] = spec["name"]
+            info["triangles"] = mesh_triangle_count(lm_mesh)
+            # spawn_building_mesh wants the bounds CENTRE as "origin"; the
+            # enterable_bounds dict only carries min/max/size.
+            info["origin"] = tuple((info["min"][i] + info["max"][i]) / 2.0
+                                   for i in range(3))
+            setattr(self, attr, info)
+            log("landmark mesh available: %s (%.1f x %.1f x %.1f m, %s tris)"
+                % (spec["asset"], info["size"][0] / 100.0,
+                   info["size"][1] / 100.0, info["size"][2] / 100.0,
+                   info["triangles"]))
+        # USER-GLB POOL: the generic 'building' rows are dressed from the
+        # user's own NON-LANDMARK GLB models (SM_CityBlockA, SM_CityTowerB,
+        # SM_WarehouseRuin) - no Tripo shells, no CC0 enterable structures, no
+        # greybox. The five landmark meshes are EXCLUDED BY CONSTRUCTION (their
+        # assets are placed exactly once each, by their landmark site);
+        # user_glb_pool_names() drops any landmark name that ever reappears in
+        # USER_GLB_POOL_NAMES, with a warning.
+        self.user_glb_pool = {}
+        for pname in user_glb_pool_names():
+            pm = load_asset_quiet("%s/%s.%s" % (LANDMARK_DIR, pname, pname))
+            if pm is None:
+                warn("user GLB pool mesh %s missing; it is skipped" % pname)
+                continue
+            pinfo = enterable_bounds(pm)
+            if pinfo is None or not mesh_complex_as_simple(pm):
+                warn("%s has no usable bounds/collision; skipped from the "
+                     "user GLB pool" % pname)
+                continue
+            pinfo["mesh"] = pm
+            pinfo["name"] = pname
+            pinfo["origin"] = tuple((pinfo["min"][i] + pinfo["max"][i]) / 2.0
+                                    for i in range(3))
+            pinfo["triangles"] = mesh_triangle_count(pm)
+            self.user_glb_pool[pname] = pinfo
+        if self.user_glb_pool:
+            log("user GLB building pool: %s"
+                % ", ".join(sorted(self.user_glb_pool)))
+        else:
+            warn("user GLB pool is EMPTY; building rows keep the old "
+                 "shell/enterable/box treatment")
         if self.enterables:
             log("enterable structures available: %s"
                 % ", ".join(sorted(self.enterables)))
@@ -1147,6 +1501,1389 @@ def spawn_enterable_mesh(actor_sub, label, x_m, z_m, yaw_deg, scale, info,
     return actor
 
 
+# ----------------------------------------------------------------------------
+# LANDMARK: one BIG ruined skyscraper replacing exactly ONE building row
+# ----------------------------------------------------------------------------
+
+def landmark_scales(info):
+    """(scale_xy, scale_z) in UE scale factors, derived from the mesh bounds.
+
+    XY uses the fixed horizontal ratio LANDMARK_HORIZONTAL_M_PER_CM (0.60 m of
+    city per mesh centimetre: the 69.2 x 59.2 cm mesh stands on a 41.5 x 35.5 m
+    footprint). Z is whatever makes the MEASURED mesh height reach
+    LANDMARK_TARGET_HEIGHT_M (80 m). Both come from the measured bounds, so the
+    pivot and the source unit convention never enter the math; the scale is
+    deliberately NOT uniform (a 100 cm source mesh cannot be both 80 m tall and
+    ~40 m wide with one factor). Returns None when the mesh has no height.
+    """
+    fmn, fmx = info["min"], info["max"]
+    height_cm = float(fmx[2]) - float(fmn[2])
+    if height_cm <= 1.0:
+        return None
+    return (LANDMARK_HORIZONTAL_M_PER_CM * 100.0,
+            (LANDMARK_TARGET_HEIGHT_M * 100.0) / height_cm)
+
+
+def landmark_footprint(info, scale_xy, yaw_deg):
+    """Landmark footprint half-extents in layout metres at a given yaw.
+
+    Uses the HORIZONTAL scale only (the vertical scale never changes the
+    footprint). Layout axes: x = east (UE Y), z = south (UE X). A 90/270 yaw
+    swaps the mesh's own footprint axes, so the caller can turn the long side
+    of the tower along the street it faces. Returns (half_east, half_south).
+    """
+    fmn, fmx = info["min"], info["max"]
+    ue_x = (float(fmx[0]) - float(fmn[0])) * scale_xy / 100.0   # UE X = layout z
+    ue_y = (float(fmx[1]) - float(fmn[1])) * scale_xy / 100.0   # UE Y = layout x
+    if int(round(float(yaw_deg))) % 180 != 0:
+        ue_x, ue_y = ue_y, ue_x
+    return (ue_y / 2.0, ue_x / 2.0)
+
+
+def _rect_rect_distance(ax, az, ahx, ahz, bx, bz, bhx, bhz):
+    """Gap between two axis-aligned rectangles in the layout plane (m).
+
+    <= 0 when they overlap; the value is then the (negative) clearance on the
+    tighter axis, which is all the callers need ("is there room between").
+    """
+    dx = abs(float(ax) - float(bx)) - (float(ahx) + float(bhx))
+    dz = abs(float(az) - float(bz)) - (float(ahz) + float(bhz))
+    if dx > 0.0 or dz > 0.0:
+        return math.hypot(max(dx, 0.0), max(dz, 0.0))
+    return max(dx, dz)
+
+
+def _route_clearance(px, pz, route):
+    """Distance from a layout point to the escape-route polyline (m)."""
+    best = None
+    for (x1, z1), (x2, z2) in zip(route, route[1:]):
+        seg = {"cx": (x1 + x2) / 2.0, "cz": (z1 + z2) / 2.0,
+               "dx": x2 - x1, "dz": z2 - z1,
+               "length": math.hypot(x2 - x1, z2 - z1)}
+        if seg["length"] <= 1e-9:
+            d = math.hypot(px - x1, pz - z1)
+        else:
+            seg["dx"] /= seg["length"]
+            seg["dz"] /= seg["length"]
+            d = _dist_point_segment(px, pz, seg)
+        if best is None or d < best:
+            best = d
+    return best if best is not None else 1e9
+
+
+# The verified escape route (Spawns.csv player spawn -> Objectives.csv EXIT),
+# the same polyline validate_layout.py / validate_wall_solidity.py check.
+ESCAPE_ROUTE = [(180.0, 222.0), (180.0, 173.0), (164.0, 173.0),
+                (164.0, 161.0), (142.0, 161.0), (142.0, 65.0),
+                (179.0, 63.0), (179.0, 30.0), (216.0, 30.0), (216.0, 12.0)]
+
+
+def landmark_obstacles(layout):
+    """Layout keep-outs the landmark footprint must never cover.
+
+    Returns {"points": [(x, z, radius, label)], "spawn": (x, z)}.
+    Spawns, objectives, covers and traps are point features; the radius is the
+    feature's own reach, so the tower can never bury one.
+    """
+    pts = []
+    for s in (layout or {}).get("spawns", []):
+        pts.append((f_float(s, "x_m", 0.0), f_float(s, "z_m", 0.0), 3.0,
+                    "spawn:%s" % f(s, "id", "?")))
+    for o in (layout or {}).get("objectives", []):
+        pts.append((f_float(o, "x_m", 0.0), f_float(o, "z_m", 0.0), 3.0,
+                    "objective:%s" % f(o, "id", "?")))
+    for c in (layout or {}).get("covers", []):
+        pts.append((f_float(c, "x_m", 0.0), f_float(c, "z_m", 0.0),
+                    max(f_float(c, "radius_m", 3.0), 1.0),
+                    "cover:%s" % f(c, "id", "?")))
+    for t in (layout or {}).get("traps", []):
+        pts.append((f_float(t, "x_m", 0.0), f_float(t, "z_m", 0.0),
+                    max(f_float(t, "radius_m", 1.0), 1.0),
+                    "trap:%s" % f(t, "id", "?")))
+    spawn = None
+    for s in (layout or {}).get("spawns", []):
+        if str(f(s, "kind", "")).strip().lower() == "player":
+            spawn = (f_float(s, "x_m", CITY_W_M / 2.0),
+                     f_float(s, "z_m", CITY_H_M / 2.0))
+            break
+    if spawn is None:
+        spawn = (ESCAPE_ROUTE[0][0], ESCAPE_ROUTE[0][1])
+    return {"points": pts, "spawn": spawn}
+
+
+def _rect_rect_distance(ax, az, ahx, ahz, bx, bz, bhx, bhz):
+    """Gap between two axis-aligned rectangles in the layout plane (m).
+
+    <= 0 when they overlap; the value is then the (negative) clearance on the
+    tighter axis, which is all the callers need ("is there room between").
+    """
+    dx = abs(float(ax) - float(bx)) - (float(ahx) + float(bhx))
+    dz = abs(float(az) - float(bz)) - (float(ahz) + float(bhz))
+    if dx > 0.0 or dz > 0.0:
+        return math.hypot(max(dx, 0.0), max(dz, 0.0))
+    return max(dx, dz)
+
+
+def _rect_polyline_distance(x, z, hx, hz, route):
+    """Smallest gap between an axis-aligned rectangle and a polyline (m).
+
+    Sampled every 0.5 m: the route is ~200 m long, so this is exact enough for
+    a 2 m clearance and needs no rectangle/segment clipping maths.
+    """
+    best = 1e9
+    for (x1, z1), (x2, z2) in zip(route, route[1:]):
+        length = math.hypot(x2 - x1, z2 - z1)
+        n = max(1, int(length / 0.5))
+        for i in range(n + 1):
+            t = i / float(n)
+            px = x1 + (x2 - x1) * t
+            pz = z1 + (z2 - z1) * t
+            d = _rect_rect_distance(x, z, hx, hz, px, pz, 0.0, 0.0)
+            if d < best:
+                best = d
+    return best
+
+
+def _landmark_clearance_ok(x, z, hx, hz, segs, obstacles):
+    """(ok, reason): footprint keeps every lane, route point and marker clear."""
+    for seg in segs:
+        lane = seg["width"] / 2.0 + LANDMARK_ROAD_CLEARANCE_M
+        # The road lane is a rotated rectangle; inflating its AABB by the lane
+        # half-width is conservative only for axis-aligned lanes, so the exact
+        # oriented test is used instead (see _dist_point_segment).
+        d = _dist_rect_segment(x, z, hx, hz, seg)
+        if d < lane:
+            return False, "road:%s" % seg["id"]
+    if _rect_polyline_distance(x, z, hx, hz, ESCAPE_ROUTE) < \
+            LANDMARK_ROUTE_CLEARANCE_M:
+        return False, "escape_route"
+    for (px, pz, pr, label) in obstacles.get("points", []):
+        reach = pr + LANDMARK_POINT_CLEARANCE_M
+        if _rect_rect_distance(x, z, hx, hz, px, pz, reach, reach) < 0.0:
+            return False, label
+    return True, ""
+
+
+def _dist_rect_segment(x, z, hx, hz, seg):
+    """Distance from an axis-aligned rectangle to a road centerline segment."""
+    half = seg["length"] / 2.0
+    n = max(1, int(seg["length"] / 0.5))
+    best = 1e9
+    for i in range(n + 1):
+        t = -half + (seg["length"] * i) / float(n)
+        px = seg["cx"] + seg["dx"] * t
+        pz = seg["cz"] + seg["dz"] * t
+        d = _rect_rect_distance(x, z, hx, hz, px, pz, 0.0, 0.0)
+        if d < best:
+            best = d
+    return best
+
+
+# Site search grid (layout metres) and the raster resolution of the blocked
+# map the footprint query uses (prefix-sum, so every candidate is O(1)).
+LANDMARK_GRID_STEP_M = 2.0
+LANDMARK_GRID_RES_M = 1.0
+# The tower must not be dropped on top of the player spawn.
+LANDMARK_MIN_SPAWN_GAP_M = 20.0
+
+
+def _landmark_rows(walls):
+    """Every Walls.csv row as a plain dict (layout metres)."""
+    rows = []
+    for i, w in enumerate(walls or []):
+        rows.append({
+            "id": str(f(w, "id", "wall_%d" % i)).strip(),
+            "kind": str(f(w, "kind", "")).strip().lower(),
+            "x": f_float(w, "x_m", CITY_W_M / 2.0),
+            "z": f_float(w, "z_m", CITY_H_M / 2.0),
+            "sx": f_float(w, "size_x_m", 4.0),
+            "sz": f_float(w, "size_z_m", 4.0),
+            "h": f_float(w, "height_m", 3.0),
+            "rot": f_float(w, "rot_deg", 0.0),
+            "ymin": f_float(w, "ymin", 0.0),
+        })
+    return rows
+
+
+# Row kinds the landmark may NEVER remove ("just clear some buildings"):
+# the containment barriers and the river-gate blast doors are what stop the
+# player, so nothing the tower overlaps may take one of them out.
+LANDMARK_KEEP_KINDS = ("perimeter", "bunker", "blastdoor", "barrier")
+# ...and the ids that belong to the gate / crash-site set pieces.
+LANDMARK_KEEP_ID_PREFIXES = ("GATE_", "START_")
+
+
+def _landmark_removable_row(row):
+    """True when the landmark may remove this row to make room for itself.
+
+    The user's instruction: "just clear some buildings" - so every row is
+    removable EXCEPT the containment/blocking kinds (perimeter, bunker,
+    blastdoor, barrier) and the gate / crash-site rows (ids starting GATE_ or
+    START_). Everything else (plain buildings, city-edge backdrop, ruins,
+    rubble, overheads, pillars, boxcars, props) is skipped at build time when
+    the tower's footprint covers it.
+    """
+    if row["kind"] in LANDMARK_KEEP_KINDS:
+        return False
+    if row["id"].upper().startswith(LANDMARK_KEEP_ID_PREFIXES):
+        return False
+    return True
+
+
+def _landmark_blocked_grid(rows, segs, obstacles, extra_block_rows=None):
+    """1 m raster of layout positions the tower footprint may NEVER cover.
+
+    Blocked regions: every road lane (lane half-width + clearance), the escape
+    route (+ clearance), every spawn / objective / cover / trap keep-out, every
+    wall row that may not be removed, and every row in `extra_block_rows` (used
+    to protect the enterable structures from the second tower).
+    """
+    res = LANDMARK_GRID_RES_M
+    nx = int(round(CITY_W_M / res)) + 1
+    nz = int(round(CITY_H_M / res)) + 1
+    grid = [[0] * nz for _ in range(nx)]
+
+    def mark_circle(cx, cz, radius):
+        i0 = max(0, int(math.floor((cx - radius) / res)))
+        i1 = min(nx - 1, int(math.ceil((cx + radius) / res)))
+        j0 = max(0, int(math.floor((cz - radius) / res)))
+        j1 = min(nz - 1, int(math.ceil((cz + radius) / res)))
+        r2 = radius * radius
+        for i in range(i0, i1 + 1):
+            dx = i * res - cx
+            col = grid[i]
+            for j in range(j0, j1 + 1):
+                dz = j * res - cz
+                if dx * dx + dz * dz <= r2:
+                    col[j] = 1
+
+    def mark_segment(cx, cz, dx, dz, length, radius):
+        half = length / 2.0
+        ax, az = cx - dx * half, cz - dz * half
+        bx, bz = cx + dx * half, cz + dz * half
+        i0 = max(0, int(math.floor((min(ax, bx) - radius) / res)))
+        i1 = min(nx - 1, int(math.ceil((max(ax, bx) + radius) / res)))
+        j0 = max(0, int(math.floor((min(az, bz) - radius) / res)))
+        j1 = min(nz - 1, int(math.ceil((max(az, bz) + radius) / res)))
+        r2 = radius * radius
+        for i in range(i0, i1 + 1):
+            px = i * res
+            col = grid[i]
+            for j in range(j0, j1 + 1):
+                pz = j * res
+                t = (px - cx) * dx + (pz - cz) * dz
+                t = max(-half, min(half, t))
+                qx = cx + dx * t
+                qz = cz + dz * t
+                if (px - qx) ** 2 + (pz - qz) ** 2 <= r2:
+                    col[j] = 1
+
+    def mark_row(row):
+        a = math.radians(-float(row["rot"] or 0.0))
+        ca, sa = math.cos(a), math.sin(a)
+        hx, hz = row["sx"] / 2.0, row["sz"] / 2.0
+        ex = abs(hx * ca) + abs(hz * sa)
+        ez = abs(hx * sa) + abs(hz * ca)
+        i0 = max(0, int(math.floor((row["x"] - ex) / res)))
+        i1 = min(nx - 1, int(math.ceil((row["x"] + ex) / res)))
+        j0 = max(0, int(math.floor((row["z"] - ez) / res)))
+        j1 = min(nz - 1, int(math.ceil((row["z"] + ez) / res)))
+        for i in range(i0, i1 + 1):
+            dx = i * res - row["x"]
+            col = grid[i]
+            for j in range(j0, j1 + 1):
+                dz = j * res - row["z"]
+                lx = dx * ca + dz * sa
+                lz = -dx * sa + dz * ca
+                if abs(lx) <= hx and abs(lz) <= hz:
+                    col[j] = 1
+
+    for seg in segs:
+        mark_segment(seg["cx"], seg["cz"], seg["dx"], seg["dz"],
+                     seg["length"],
+                     seg["width"] / 2.0 + LANDMARK_ROAD_CLEARANCE_M)
+    for (x1, z1), (x2, z2) in zip(ESCAPE_ROUTE, ESCAPE_ROUTE[1:]):
+        length = math.hypot(x2 - x1, z2 - z1)
+        if length <= 1e-6:
+            continue
+        mark_segment((x1 + x2) / 2.0, (z1 + z2) / 2.0,
+                     (x2 - x1) / length, (z2 - z1) / length, length,
+                     LANDMARK_ROUTE_CLEARANCE_M)
+    for (px, pz, pr, _label) in obstacles.get("points", []):
+        mark_circle(px, pz, pr + LANDMARK_POINT_CLEARANCE_M)
+    for row in rows:
+        if not _landmark_removable_row(row):
+            mark_row(row)
+    for row in (extra_block_rows or []):
+        mark_row(row)
+    return grid, nx, nz
+
+
+def _prefix_sum(grid, nx, nz):
+    """2D prefix sum of the blocked grid (O(1) rectangle occupancy queries)."""
+    ps = [[0] * (nz + 1) for _ in range(nx + 1)]
+    for i in range(nx):
+        run = 0
+        gcol = grid[i]
+        prev = ps[i]
+        cur = ps[i + 1]
+        for j in range(nz):
+            run += gcol[j]
+            cur[j + 1] = prev[j + 1] + run
+    return ps
+
+
+def _grid_rect_blocked(ps, nx, nz, x, z, hx, hz):
+    """True when any blocked cell lies inside the footprint rectangle."""
+    res = LANDMARK_GRID_RES_M
+    i0 = int(math.floor((x - hx) / res))
+    i1 = int(math.ceil((x + hx) / res))
+    j0 = int(math.floor((z - hz) / res))
+    j1 = int(math.ceil((z + hz) / res))
+    if i0 < 0 or j0 < 0 or i1 >= nx or j1 >= nz:
+        return True                      # outside the map
+    total = (ps[i1 + 1][j1 + 1] - ps[i0][j1 + 1]
+             - ps[i1 + 1][j0] + ps[i0][j0])
+    return total > 0
+
+
+def landmark_site(meshes, walls, roads, layout):
+    """Grid-search the landmark site; None when nothing fits anywhere.
+
+    The search covers EVERY position inside the map (2 m step), not just the
+    existing row centres, and both axis-aligned yaws (0 / 90). The scale is
+    fixed: XY from LANDMARK_HORIZONTAL_M_PER_CM, Z from the measured mesh
+    height to LANDMARK_TARGET_HEIGHT_M, so the footprint is known up front and
+    there is no height ladder.
+
+    A position is legal when the footprint:
+      * stays inside the map, out of the city-edge band;
+      * touches no road lane (lane half-width + clearance), no point of the
+        escape route, no spawn / objective / cover / trap keep-out;
+      * touches no row that may not be removed (perimeter, bunker, blastdoor,
+        barrier, and ids starting GATE_ / START_).
+    Any number of removable rows the footprint covers are skipped at build
+    time. Among legal sites the one nearest the player spawn wins, but never
+    closer than LANDMARK_MIN_SPAWN_GAP_M so the tower cannot smother the spawn.
+
+    Returns {"row_id", "x", "z", "yaw_deg", "scale_xy", "scale_z",
+             "half_east", "half_south", "height", "removed", "score",
+             "gap_to_spawn"}.
+    """
+    info = getattr(meshes, "landmark", None)
+    if info is None:
+        return None
+    scales = landmark_scales(info)
+    if scales is None:
+        warn("landmark mesh has no usable height; skipped")
+        return None
+    scale_xy, scale_z = scales
+    height_cm = float(info["max"][2]) - float(info["min"][2])
+    segs = _road_geometry(roads or [])
+    obstacles = landmark_obstacles(layout)
+    spawn = obstacles["spawn"]
+    rows = _landmark_rows(walls)
+    grid, nx, nz = _landmark_blocked_grid(rows, segs, obstacles)
+    ps = _prefix_sum(grid, nx, nz)
+
+    step = LANDMARK_GRID_STEP_M
+    band = CITY_EDGE_BAND_M + 2.0
+    best = None
+    for yaw in (0.0, 90.0):
+        hx, hz = landmark_footprint(info, scale_xy, yaw)
+        if max(hx, hz) > LANDMARK_MAX_HALF_EXTENT_M:
+            continue
+        x = band + hx + step
+        while x <= CITY_W_M - band - hx:
+            z = band + hz + step
+            while z <= CITY_H_M - band - hz:
+                gap = _rect_rect_distance(x, z, hx, hz,
+                                          spawn[0], spawn[1], 0.0, 0.0)
+                if gap >= LANDMARK_MIN_SPAWN_GAP_M and \
+                        not _grid_rect_blocked(ps, nx, nz, x, z, hx, hz):
+                    key = (round(gap, 3), yaw, x, z)
+                    if best is None or key < best[0]:
+                        best = (key, {
+                            "x": x, "z": z, "yaw_deg": yaw,
+                            "scale_xy": scale_xy, "scale_z": scale_z,
+                            "half_east": hx, "half_south": hz,
+                            "height": height_cm * scale_z / 100.0,
+                            "score": key, "gap_to_spawn": gap})
+                z += step
+            x += step
+    if best is None:
+        warn("no landmark site fits anywhere in the map without pinching a "
+             "road, the escape route or a marker")
+        return None
+    site = best[1]
+
+    # Every removable row the footprint covers is skipped at build time; the
+    # one nearest the tower's centre is reported as the row it replaced.
+    covered = []
+    removed = []
+    for row in rows:
+        if not _landmark_removable_row(row):
+            continue
+        a = math.radians(-float(row["rot"] or 0.0))
+        ca, sa = abs(math.cos(a)), abs(math.sin(a))
+        rhx = row["sx"] / 2.0 * ca + row["sz"] / 2.0 * sa
+        rhz = row["sx"] / 2.0 * sa + row["sz"] / 2.0 * ca
+        gap = _rect_rect_distance(row["x"], row["z"], rhx, rhz,
+                                  site["x"], site["z"],
+                                  site["half_east"], site["half_south"])
+        if gap < LANDMARK_OVERLAP_MARGIN_M:
+            removed.append(row["id"])
+            covered.append((gap, row["id"]))
+    covered.sort(key=lambda t: (round(t[0], 3), t[1]))
+    site["row_id"] = covered[0][1] if covered else "LANDMARK"
+    site["removed"] = sorted(r for r in removed if r != site["row_id"])
+    return site
+
+
+def landmark_route_side(x, z):
+    """+1 / -1: which side of the escape route a layout point sits on.
+
+    Uses the nearest route segment and the sign of the cross product, so two
+    towers with opposite signs frame the route instead of stacking on one side.
+    """
+    best = None
+    for (x1, z1), (x2, z2) in zip(ESCAPE_ROUTE, ESCAPE_ROUTE[1:]):
+        vx, vz = x2 - x1, z2 - z1
+        length2 = vx * vx + vz * vz
+        if length2 <= 1e-9:
+            continue
+        t = ((x - x1) * vx + (z - z1) * vz) / length2
+        t = max(0.0, min(1.0, t))
+        qx, qz = x1 + vx * t, z1 + vz * t
+        d = math.hypot(x - qx, z - qz)
+        if best is None or d < best[0]:
+            cross = vx * (z - z1) - vz * (x - x1)
+            best = (d, 1 if cross >= 0.0 else -1)
+    return best[1] if best is not None else 1
+
+
+def landmark_site2(meshes, walls, roads, layout, spec, t1_site):
+    """Site for the SECOND tower: "any location as long as it looks good".
+
+    Differences from landmark_site (tower 1 is unchanged):
+      * composition: >= spec["min_gap_t1"] from tower 1, on the OPPOSITE side
+        of the escape route, north/ahead of the player spawn (smaller layout
+        z) and facing its wide side at the route;
+      * prefers an EMPTY lot (no Tripo shell row) and only clears rows when no
+        empty lot exists;
+      * scale: tries a UNIFORM scale derived from the target height first,
+        narrows XY down to LANDMARK2_XY_NARROW_MAX of that if the full
+        footprint has no legal site, and only then steps the height down
+        through LANDMARK2_HEIGHT_STEPS_M.
+    Returns a site dict like landmark_site(), or None.
+    """
+    info = getattr(meshes, "landmark2", None)
+    if info is None:
+        return None
+    height_cm = float(info["max"][2]) - float(info["min"][2])
+    if height_cm <= 1.0:
+        warn("second landmark mesh has no usable height; skipped")
+        return None
+    segs = _road_geometry(roads or [])
+    obstacles = landmark_obstacles(layout)
+    spawn = obstacles["spawn"]
+    rows = _landmark_rows(walls)
+    # The CC0 enterable structures are already placed and must not be covered
+    # by the second tower: block their row footprints outright.
+    keep_rows = []
+    for wid, plan in (getattr(meshes, "enterable_plan_hint", None)
+                      or {}).items():
+        e = plan.get("entry", {})
+        if "x" in e and "z" in e:
+            keep_rows.append({"id": wid, "kind": "building", "x": e["x"],
+                              "z": e["z"], "sx": e.get("sx", 12.0),
+                              "sz": e.get("sz", 12.0), "h": e.get("h", 10.0),
+                              "rot": e.get("rot", 0.0), "ymin": 0.0})
+    grid, nx, nz = _landmark_blocked_grid(rows, segs, obstacles, keep_rows)
+    ps = _prefix_sum(grid, nx, nz)
+
+    # Tower 1's footprint blocks too, and its route side sets "opposite".
+    t1_side = 0
+    if t1_site is not None:
+        t1_side = landmark_route_side(t1_site["x"], t1_site["z"])
+    step = LANDMARK_GRID_STEP_M
+    band = CITY_EDGE_BAND_M + 2.0
+    shell_rows = [r for r in rows if r["kind"] == "building"
+                  and _landmark_removable_row(r)]
+
+    # Candidate scale sets, in preference order: uniform -> narrowed XY (same
+    # height) -> lower height.
+    scale_sets = []
+    for height in LANDMARK2_HEIGHT_STEPS_M:
+        sz = (height * 100.0) / height_cm            # uniform: XY == Z
+        xy_edge = sz                                  # metres per 100 mesh cm
+        cand = [xy_edge]
+        f = LANDMARK2_XY_NARROW_MAX
+        while f < 0.999:
+            cand.append(xy_edge * f)
+            f += 0.05
+        for sxy in cand:
+            scale_sets.append({"height": height, "scale_xy": sxy,
+                               "scale_z": sz})
+    ue_x = float(info["max"][0]) - float(info["min"][0])
+    ue_y = float(info["max"][1]) - float(info["min"][1])
+    best = None
+    # Pass 1 honours every composition rule (opposite route side, empty lot
+    # first). Pass 2 relaxes ONLY the route-side rule, so tower 2 still keeps
+    # its >= min_gap_t1 distance from tower 1 and never overlaps it, but a
+    # crowded map can never leave the second tower unplaced.
+    for strict_side in (True, False):
+        best = None
+        for scal in scale_sets:
+            if best is not None:
+                break
+            for yaw in (0.0, 90.0):
+                hx, hz = landmark_footprint(info, scal["scale_xy"], yaw)
+                if max(hx, hz) > LANDMARK_MAX_HALF_EXTENT_M:
+                    continue
+                x = band + hx + step
+                while x <= CITY_W_M - band - hx:
+                    z = band + hz + step
+                    while z <= CITY_H_M - band - hz:
+                        gap_spawn = _rect_rect_distance(
+                            x, z, hx, hz, spawn[0], spawn[1], 0.0, 0.0)
+                        if gap_spawn < LANDMARK_MIN_SPAWN_GAP_M:
+                            z += step
+                            continue
+                        if t1_site is not None:
+                            gap_t1 = _rect_rect_distance(
+                                x, z, hx, hz, t1_site["x"], t1_site["z"],
+                                t1_site["half_east"], t1_site["half_south"])
+                            if gap_t1 < spec.get("min_gap_t1", 70.0):
+                                z += step
+                                continue
+                        else:
+                            gap_t1 = 999.0
+                        if _grid_rect_blocked(ps, nx, nz, x, z, hx, hz):
+                            z += step
+                            continue
+                        # Opposite side of the escape route to tower 1 (hard
+                        # when tower 1 exists; relaxed only by pass 2).
+                        if strict_side and t1_site is not None:
+                            if landmark_route_side(x, z) == t1_side:
+                                z += step
+                                continue
+                        # Empty lot preferred: how many shell rows touch?
+                        touching = 0
+                        for r in shell_rows:
+                            a = math.radians(-float(r["rot"] or 0.0))
+                            ca, sa = abs(math.cos(a)), abs(math.sin(a))
+                            rhx = r["sx"] / 2.0 * ca + r["sz"] / 2.0 * sa
+                            rhz = r["sx"] / 2.0 * sa + r["sz"] / 2.0 * ca
+                            if _rect_rect_distance(
+                                    r["x"], r["z"], rhx, rhz, x, z, hx, hz) \
+                                    < LANDMARK_OVERLAP_MARGIN_M:
+                                touching += 1
+                        # "Faces the route": wide side towards the nearest
+                        # route point. Yaw 0 puts the mesh's UE-Y extent on
+                        # layout x.
+                        long_along_east = (ue_y >= ue_x) != (yaw == 90.0)
+                        route_east = _route_nearest(x, z) - x
+                        faces = 0 if ((route_east >= 0.0) == long_along_east) \
+                            else 1
+                        ahead = 0 if z < spawn[1] else 1
+                        key = (0 if touching == 0 else 1, ahead, faces,
+                               round(gap_spawn, 3), round(gap_t1, 3), yaw,
+                               x, z)
+                        if best is None or key < best[0]:
+                            best = (key, {
+                                "x": x, "z": z, "yaw_deg": yaw,
+                                "scale_xy": scal["scale_xy"],
+                                "scale_z": scal["scale_z"],
+                                "half_east": hx, "half_south": hz,
+                                "height": scal["height"], "score": key,
+                                "gap_to_spawn": gap_spawn,
+                                "gap_to_t1": gap_t1,
+                                "touching_rows": touching})
+                        z += step
+                    x += step
+        if best is not None:
+            break
+    if best is None:
+        warn("no site for the second landmark tower (needs %.0f m from tower "
+             "1, the opposite side of the route and a clear footprint)"
+             % float(spec.get("min_gap_t1", 70.0)))
+        return None
+    site = best[1]
+    covered = []
+    removed = []
+    for row in rows:
+        if not _landmark_removable_row(row):
+            continue
+        a = math.radians(-float(row["rot"] or 0.0))
+        ca, sa = abs(math.cos(a)), abs(math.sin(a))
+        rhx = row["sx"] / 2.0 * ca + row["sz"] / 2.0 * sa
+        rhz = row["sx"] / 2.0 * sa + row["sz"] / 2.0 * ca
+        gap = _rect_rect_distance(row["x"], row["z"], rhx, rhz,
+                                  site["x"], site["z"],
+                                  site["half_east"], site["half_south"])
+        if gap < LANDMARK_OVERLAP_MARGIN_M:
+            removed.append(row["id"])
+            covered.append((gap, row["id"]))
+    covered.sort(key=lambda t: (round(t[0], 3), t[1]))
+    site["row_id"] = covered[0][1] if covered else "LANDMARK2"
+    site["removed"] = sorted(r for r in removed if r != site["row_id"])
+    return site
+
+
+def _route_projection(x, z):
+    """(arc_m, dist_m, qx, qz): route projection of a layout point.
+
+    arc_m is the distance WALKED along ESCAPE_ROUTE from its start (the player
+    spawn end) to the nearest route point, so "ahead of the spawn" can be
+    measured in metres of route.
+    """
+    best = None
+    walked = 0.0
+    for (x1, z1), (x2, z2) in zip(ESCAPE_ROUTE, ESCAPE_ROUTE[1:]):
+        vx, vz = x2 - x1, z2 - z1
+        seg_len = math.hypot(vx, vz)
+        if seg_len <= 1e-9:
+            continue
+        t = ((x - x1) * vx + (z - z1) * vz) / (seg_len * seg_len)
+        t = max(0.0, min(1.0, t))
+        qx, qz = x1 + vx * t, z1 + vz * t
+        d = math.hypot(x - qx, z - qz)
+        if best is None or d < best[0]:
+            best = (d, walked + seg_len * t, qx, qz)
+        walked += seg_len
+    if best is None:
+        return (0.0, 1e9, x, z)
+    return (best[1], best[0], best[2], best[3])
+
+
+def landmark_site3(meshes, walls, roads, layout, t1_site, t2_site):
+    """Site for the abandoned gas station (third landmark).
+
+    Rules (from the brief, "placed BESIDE the escape route 25-60 m ahead of
+    the player spawn, near a road like a real station, open side facing the
+    road"):
+      * UNIFORM scale derived from the measured mesh height to
+        LANDMARK3_TARGET_HEIGHT_M (8 m);
+      * the route projection of the site centre sits 25-60 m of walked route
+        from the spawn end, and the footprint keeps the standard route / road
+        / marker clearances (it never blocks the route or a lane);
+      * the site centre is within LANDMARK3_ROAD_NEAR_M of a road centerline,
+        and the station's open side (local +X, plus
+        LANDMARK3_OPENING_OFFSET_DEG) is yawed at that road;
+      * it keeps clear of both towers and of the enterable structures and
+        prefers an empty lot; removable rows it covers are cleared.
+    Returns a site dict like landmark_site(), or None.
+    """
+    info = getattr(meshes, "landmark3", None)
+    if info is None:
+        return None
+    height_cm = float(info["max"][2]) - float(info["min"][2])
+    if height_cm <= 1.0:
+        warn("gas station mesh has no usable height; skipped")
+        return None
+    scale = (LANDMARK3_TARGET_HEIGHT_M * 100.0) / height_cm   # uniform XY==Z
+    segs = _road_geometry(roads or [])
+    obstacles = landmark_obstacles(layout)
+    spawn = obstacles["spawn"]
+    rows = _landmark_rows(walls)
+    # Enterable structures and the two towers are already sited: block them.
+    keep_rows = []
+    for wid, plan in (getattr(meshes, "enterable_plan_hint", None)
+                      or {}).items():
+        e = plan.get("entry", {})
+        if "x" in e and "z" in e:
+            keep_rows.append({"id": wid, "kind": "building", "x": e["x"],
+                              "z": e["z"], "sx": e.get("sx", 12.0),
+                              "sz": e.get("sz", 12.0), "h": e.get("h", 10.0),
+                              "rot": e.get("rot", 0.0), "ymin": 0.0})
+    for tsite in (t1_site, t2_site):
+        if tsite is None:
+            continue
+        keep_rows.append({
+            "id": "TOWER", "kind": "perimeter", "x": tsite["x"],
+            "z": tsite["z"],
+            "sx": (tsite["half_east"] + LANDMARK3_TOWER_GAP_M) * 2.0,
+            "sz": (tsite["half_south"] + LANDMARK3_TOWER_GAP_M) * 2.0,
+            "h": tsite.get("height", 10.0), "rot": 0.0, "ymin": 0.0})
+    grid, nx, nz = _landmark_blocked_grid(rows, segs, obstacles, keep_rows)
+    ps = _prefix_sum(grid, nx, nz)
+    ue_x = float(info["max"][0]) - float(info["min"][0])
+    ue_y = float(info["max"][1]) - float(info["min"][1])
+    step = LANDMARK_GRID_STEP_M
+    band = CITY_EDGE_BAND_M + 2.0
+    shell_rows = [r for r in rows if r["kind"] == "building"
+                  and _landmark_removable_row(r)]
+    best = None
+    # Best-first passes: strict (25-60 m ahead, near a road), then relax the
+    # road-distance limit, then widen the "ahead" window, so a tight layout
+    # still gets its station. Route / road lane / marker clearances are NEVER
+    # relaxed: the station may not block the route or a lane.
+    passes = ((LANDMARK3_ROAD_NEAR_M, LANDMARK3_MIN_AHEAD_M,
+               LANDMARK3_MAX_AHEAD_M),
+              (1e9, LANDMARK3_MIN_AHEAD_M, LANDMARK3_MAX_AHEAD_M),
+              (1e9, 18.0, 75.0))
+    for road_limit, ahead_min, ahead_max in passes:
+        best = None
+        x = band
+        while x <= CITY_W_M - band:
+            z = band
+            while z <= CITY_H_M - band:
+                arc, rdist, _rq_x, _rq_z = _route_projection(x, z)
+                if not (ahead_min <= arc <= ahead_max):
+                    z += step
+                    continue
+                near = _closest_point_on_segments(x, z, segs) \
+                    if segs else None
+                if near is None:
+                    z += step
+                    continue
+                d_road, rqx, rqz, _seg = near
+                if d_road > road_limit:
+                    z += step
+                    continue
+                gap_spawn = _rect_rect_distance(x, z, 1.0, 1.0,
+                                                spawn[0], spawn[1], 0.0, 0.0)
+                if gap_spawn < LANDMARK_MIN_SPAWN_GAP_M:
+                    z += step
+                    continue
+                # Face the open side at the nearest road point (90 deg yaws).
+                yaw = (_yaw_toward(x, z, rqx, rqz) +
+                       LANDMARK3_OPENING_OFFSET_DEG) % 360.0
+                hx, hz = landmark_footprint(info, scale, yaw)
+                if max(hx, hz) > LANDMARK_MAX_HALF_EXTENT_M:
+                    z += step
+                    continue
+                if x - hx < band or x + hx > CITY_W_M - band or \
+                        z - hz < band or z + hz > CITY_H_M - band:
+                    z += step
+                    continue
+                if _grid_rect_blocked(ps, nx, nz, x, z, hx, hz):
+                    z += step
+                    continue
+                touching = 0
+                for r in shell_rows:
+                    a = math.radians(-float(r["rot"] or 0.0))
+                    ca, sa = abs(math.cos(a)), abs(math.sin(a))
+                    rhx = r["sx"] / 2.0 * ca + r["sz"] / 2.0 * sa
+                    rhz = r["sx"] / 2.0 * sa + r["sz"] / 2.0 * ca
+                    if _rect_rect_distance(
+                            r["x"], r["z"], rhx, rhz, x, z, hx, hz) \
+                            < LANDMARK_OVERLAP_MARGIN_M:
+                        touching += 1
+                # Empty lot first, then as close BESIDE the route as possible
+                # (small lateral gap rdist), then the ideal ahead-distance,
+                # then the shortest forecourt walk to the road.
+                key = (0 if touching == 0 else 1,
+                       round(rdist, 2),
+                       round(abs(arc - LANDMARK3_IDEAL_AHEAD_M), 2),
+                       round(d_road, 2), yaw, x, z)
+                if best is None or key < best[0]:
+                    best = (key, {
+                        "x": x, "z": z, "yaw_deg": yaw,
+                        "scale_xy": scale, "scale_z": scale,
+                        "half_east": hx, "half_south": hz,
+                        "height": height_cm * scale / 100.0,
+                        "score": key, "gap_to_spawn": gap_spawn,
+                        "ahead_m": arc, "road_gap_m": d_road,
+                        "touching_rows": touching})
+                z += step
+            x += step
+        if best is not None:
+            break
+    if best is None:
+        warn("no site for the abandoned gas station (needs a %.0f m footprint "
+             "beside the escape route %.0f-%.0f m ahead of the spawn)"
+             % (max(ue_x, ue_y) * scale / 100.0, LANDMARK3_MIN_AHEAD_M,
+                LANDMARK3_MAX_AHEAD_M))
+        return None
+    site = best[1]
+    covered = []
+    removed = []
+    for row in rows:
+        if not _landmark_removable_row(row):
+            continue
+        a = math.radians(-float(row["rot"] or 0.0))
+        ca, sa = abs(math.cos(a)), abs(math.sin(a))
+        rhx = row["sx"] / 2.0 * ca + row["sz"] / 2.0 * sa
+        rhz = row["sx"] / 2.0 * sa + row["sz"] / 2.0 * ca
+        gap = _rect_rect_distance(row["x"], row["z"], rhx, rhz,
+                                  site["x"], site["z"],
+                                  site["half_east"], site["half_south"])
+        if gap < LANDMARK_OVERLAP_MARGIN_M:
+            removed.append(row["id"])
+            covered.append((gap, row["id"]))
+    covered.sort(key=lambda t: (round(t[0], 3), t[1]))
+    site["row_id"] = covered[0][1] if covered else "GAS_STATION"
+    site["removed"] = sorted(r for r in removed if r != site["row_id"])
+    return site
+
+
+def landmark_site4(meshes, walls, roads, layout, spec, prior_sites):
+    """Site for the FOURTH landmark: the user's dilapidated building.
+
+    Modeled on landmark_site2 (same blocked grid + prefix-sum query, same
+    uniform-first scale ladder, same 0/90 yaw candidates), with the
+    differences the brief asks for:
+      * UNIFORM scale derived from the measured mesh height: the source mesh
+        is ~0.81 x 0.85 m wide and 1.0 m tall, so a 40 m target height also
+        sets a ~32 x 34 m footprint (one city block). XY may be narrowed down
+        to LANDMARK2_XY_NARROW_MAX of the uniform scale, and the height is
+        stepped through LANDMARK4_HEIGHT_STEPS_M, only when no legal site
+        exists at the full footprint.
+      * prefer_empty is False: the footprint is EXPECTED to cover existing
+        removable building rows - the building "replaces what is there". The
+        search therefore never requires an empty lot; covered rows land in
+        site["removed"] and are skipped at build time. Among legal sites it
+        prefers one whose centre stands on a removable building row, then one
+        beside the escape route corridor, then one facing the nearest road.
+      * gap checks against EVERY earlier landmark (tower 1, tower 2, gas
+        station) with _rect_rect_distance using each site's half extents, so
+        the fourth landmark can never clip one of them.
+      * keeps the spawn gap, road / route / marker clearances, the city-edge
+        band, the CC0 enterable rows (never covered) and the removable-row
+        filter, and the LANDMARK_MAX_HALF_EXTENT_M cap.
+
+    prior_sites: [(site_or_None, min_gap_m), ...] for the landmarks already
+    sited (None entries are ignored).
+    Returns a site dict like landmark_site(), or None.
+    """
+    info = getattr(meshes, "landmark4", None)
+    if info is None:
+        return None
+    height_cm = float(info["max"][2]) - float(info["min"][2])
+    if height_cm <= 1.0:
+        warn("fourth landmark mesh has no usable height; skipped")
+        return None
+    segs = _road_geometry(roads or [])
+    obstacles = landmark_obstacles(layout)
+    spawn = obstacles["spawn"]
+    rows = _landmark_rows(walls)
+    # The CC0 enterable structures are already placed and must not be covered
+    # by the fourth landmark either: block their row footprints outright.
+    keep_rows = []
+    for wid, plan in (getattr(meshes, "enterable_plan_hint", None)
+                      or {}).items():
+        e = plan.get("entry", {})
+        if "x" in e and "z" in e:
+            keep_rows.append({"id": wid, "kind": "building", "x": e["x"],
+                              "z": e["z"], "sx": e.get("sx", 12.0),
+                              "sz": e.get("sz", 12.0), "h": e.get("h", 10.0),
+                              "rot": e.get("rot", 0.0), "ymin": 0.0})
+    grid, nx, nz = _landmark_blocked_grid(rows, segs, obstacles, keep_rows)
+    ps = _prefix_sum(grid, nx, nz)
+    # Removable building rows, pre-flattened to axis-aligned half extents: a
+    # candidate whose centre falls INSIDE one of them literally replaces that
+    # building, which is what "replace existing there" means.
+    shell_rows = []
+    for r in rows:
+        if r["kind"] != "building" or not _landmark_removable_row(r):
+            continue
+        a = math.radians(-float(r["rot"] or 0.0))
+        ca, sa = abs(math.cos(a)), abs(math.sin(a))
+        shell_rows.append((
+            r["x"], r["z"],
+            r["sx"] / 2.0 * ca + r["sz"] / 2.0 * sa,
+            r["sx"] / 2.0 * sa + r["sz"] / 2.0 * ca))
+
+    def _replaces_row(px, pz):
+        """True when the candidate centre stands on an existing building."""
+        for (rx, rz, rhx, rhz) in shell_rows:
+            if abs(px - rx) <= rhx and abs(pz - rz) <= rhz:
+                return True
+        return False
+
+    # Height ladder: the spec's target height FIRST, then the remaining
+    # LANDMARK4_HEIGHT_STEPS_M entries as fallbacks. For every height the
+    # UNIFORM scale (height drives the footprint too) is tried before XY is
+    # narrowed, so the building keeps its proportions whenever it fits.
+    heights = [float(spec.get("height_m") or LANDMARK4_TARGET_HEIGHT_M)]
+    for h in LANDMARK4_HEIGHT_STEPS_M:
+        if abs(float(h) - heights[0]) > 1e-6:
+            heights.append(float(h))
+    scale_sets = []
+    for height in heights:
+        sz = (height * 100.0) / height_cm            # uniform: XY == Z
+        cand = [sz]
+        f = LANDMARK2_XY_NARROW_MAX
+        while f < 0.999:
+            cand.append(sz * f)
+            f += 0.05
+        for sxy in cand:
+            scale_sets.append({"height": height, "scale_xy": sxy,
+                               "scale_z": sz})
+    ue_x = float(info["max"][0]) - float(info["min"][0])
+    ue_y = float(info["max"][1]) - float(info["min"][1])
+    priors = [(psite, float(gap)) for (psite, gap) in (prior_sites or ())
+              if psite is not None]
+    step = LANDMARK_GRID_STEP_M
+    band = CITY_EDGE_BAND_M + 2.0
+    best = None
+    for scal in scale_sets:
+        if best is not None:
+            break
+        for yaw in (0.0, 90.0):
+            hx, hz = landmark_footprint(info, scal["scale_xy"], yaw)
+            if max(hx, hz) > LANDMARK_MAX_HALF_EXTENT_M:
+                continue
+            x = band + hx + step
+            while x <= CITY_W_M - band - hx:
+                z = band + hz + step
+                while z <= CITY_H_M - band - hz:
+                    gap_spawn = _rect_rect_distance(
+                        x, z, hx, hz, spawn[0], spawn[1], 0.0, 0.0)
+                    if gap_spawn < LANDMARK_MIN_SPAWN_GAP_M:
+                        z += step
+                        continue
+                    # Every earlier landmark (tower 1, tower 2, gas station)
+                    # keeps its own minimum gap: the footprints never touch.
+                    gap_prior = 999.0
+                    blocked = False
+                    for psite, need in priors:
+                        g = _rect_rect_distance(
+                            x, z, hx, hz, psite["x"], psite["z"],
+                            psite["half_east"], psite["half_south"])
+                        if g < need:
+                            blocked = True
+                            break
+                        if g < gap_prior:
+                            gap_prior = g
+                    if blocked:
+                        z += step
+                        continue
+                    if _grid_rect_blocked(ps, nx, nz, x, z, hx, hz):
+                        z += step
+                        continue
+                    # Composition: stand on an existing building row (replace
+                    # it), stay as close to the escape route corridor as the
+                    # clearances allow, and face the wide side at the route
+                    # (same rule as landmark_site2). The nearest road is only
+                    # a late tie-break.
+                    _arc, rdist, _rqx, _rqz = _route_projection(x, z)
+                    near = _closest_point_on_segments(x, z, segs) \
+                        if segs else None
+                    d_road = near[0] if near is not None else 1e9
+                    long_along_east = (ue_y >= ue_x) != (yaw == 90.0)
+                    route_east = _route_nearest(x, z) - x
+                    faces = 0 if ((route_east >= 0.0) == long_along_east) \
+                        else 1
+                    key = (0 if _replaces_row(x, z) else 1,
+                           round(rdist, 2), faces, round(d_road, 2),
+                           round(gap_spawn, 3), yaw, x, z)
+                    if best is None or key < best[0]:
+                        best = (key, {
+                            "x": x, "z": z, "yaw_deg": yaw,
+                            "scale_xy": scal["scale_xy"],
+                            "scale_z": scal["scale_z"],
+                            "half_east": hx, "half_south": hz,
+                            "height": scal["height"], "score": key,
+                            "gap_to_spawn": gap_spawn,
+                            "gap_to_prior_m": gap_prior,
+                            "route_lateral_m": rdist,
+                            "road_gap_m": d_road})
+                    z += step
+                x += step
+    if best is None:
+        warn("no site for the fourth landmark (%s); it needs a free "
+             "footprint >= %.0f m from every other landmark"
+             % (spec.get("name") or LANDMARK4_NAME,
+                float(spec.get("min_gap_t1") or LANDMARK4_MIN_GAP_T1_M)))
+        return None
+    site = best[1]
+    covered = []
+    removed = []
+    for row in rows:
+        if not _landmark_removable_row(row):
+            continue
+        a = math.radians(-float(row["rot"] or 0.0))
+        ca, sa = abs(math.cos(a)), abs(math.sin(a))
+        rhx = row["sx"] / 2.0 * ca + row["sz"] / 2.0 * sa
+        rhz = row["sx"] / 2.0 * sa + row["sz"] / 2.0 * ca
+        gap = _rect_rect_distance(row["x"], row["z"], rhx, rhz,
+                                  site["x"], site["z"],
+                                  site["half_east"], site["half_south"])
+        if gap < LANDMARK_OVERLAP_MARGIN_M:
+            removed.append(row["id"])
+            covered.append((gap, row["id"]))
+    covered.sort(key=lambda t: (round(t[0], 3), t[1]))
+    site["row_id"] = covered[0][1] if covered else "LANDMARK4"
+    site["removed"] = sorted(r for r in removed if r != site["row_id"])
+    return site
+
+
+def landmark_site5(meshes, walls, roads, layout, spec, prior_sites):
+    """Site for the FIFTH landmark: the user's corner market.
+
+    Identical search to landmark_site4 (blocked grid, uniform-first scale
+    ladder through LANDMARK5_HEIGHT_STEPS_M, yaw 0/90, replace-existing
+    rows), reading meshes.landmark5 and the LANDMARK5_* constants, and
+    keeping clear of ALL earlier landmarks via prior_sites.
+    """
+    info = getattr(meshes, "landmark5", None)
+    if info is None:
+        return None
+    height_cm = float(info["max"][2]) - float(info["min"][2])
+    if height_cm <= 1.0:
+        warn("fifth landmark mesh has no usable height; skipped")
+        return None
+    segs = _road_geometry(roads or [])
+    obstacles = landmark_obstacles(layout)
+    spawn = obstacles["spawn"]
+    rows = _landmark_rows(walls)
+    keep_rows = []
+    for wid, plan in (getattr(meshes, "enterable_plan_hint", None)
+                      or {}).items():
+        e = plan.get("entry", {})
+        if "x" in e and "z" in e:
+            keep_rows.append({"id": wid, "kind": "building", "x": e["x"],
+                              "z": e["z"], "sx": e.get("sx", 12.0),
+                              "sz": e.get("sz", 12.0), "h": e.get("h", 10.0),
+                              "rot": e.get("rot", 0.0), "ymin": 0.0})
+    grid, nx, nz = _landmark_blocked_grid(rows, segs, obstacles, keep_rows)
+    ps = _prefix_sum(grid, nx, nz)
+    shell_rows = []
+    for r in rows:
+        if r["kind"] != "building" or not _landmark_removable_row(r):
+            continue
+        a = math.radians(-float(r["rot"] or 0.0))
+        ca, sa = abs(math.cos(a)), abs(math.sin(a))
+        shell_rows.append((
+            r["x"], r["z"],
+            r["sx"] / 2.0 * ca + r["sz"] / 2.0 * sa,
+            r["sx"] / 2.0 * sa + r["sz"] / 2.0 * ca))
+
+    def _replaces_row(px, pz):
+        for (rx, rz, rhx, rhz) in shell_rows:
+            if abs(px - rx) <= rhx and abs(pz - rz) <= rhz:
+                return True
+        return False
+
+    heights = [float(spec.get("height_m") or LANDMARK5_TARGET_HEIGHT_M)]
+    for h in LANDMARK5_HEIGHT_STEPS_M:
+        if abs(float(h) - heights[0]) > 1e-6:
+            heights.append(float(h))
+    scale_sets = []
+    for height in heights:
+        sz = (height * 100.0) / height_cm
+        cand = [sz]
+        f = LANDMARK2_XY_NARROW_MAX
+        while f < 0.999:
+            cand.append(sz * f)
+            f += 0.05
+        for sxy in cand:
+            scale_sets.append({"height": height, "scale_xy": sxy,
+                               "scale_z": sz})
+    ue_x = float(info["max"][0]) - float(info["min"][0])
+    ue_y = float(info["max"][1]) - float(info["min"][1])
+    priors = [(psite, float(gap)) for (psite, gap) in (prior_sites or ())
+              if psite is not None]
+    step = LANDMARK_GRID_STEP_M
+    band = CITY_EDGE_BAND_M + 2.0
+    best = None
+    for scal in scale_sets:
+        if best is not None:
+            break
+        for yaw in (0.0, 90.0):
+            hx, hz = landmark_footprint(info, scal["scale_xy"], yaw)
+            if max(hx, hz) > LANDMARK_MAX_HALF_EXTENT_M:
+                continue
+            x = band + hx + step
+            while x <= CITY_W_M - band - hx:
+                z = band + hz + step
+                while z <= CITY_H_M - band - hz:
+                    gap_spawn = _rect_rect_distance(
+                        x, z, hx, hz, spawn[0], spawn[1], 0.0, 0.0)
+                    if gap_spawn < LANDMARK_MIN_SPAWN_GAP_M:
+                        z += step
+                        continue
+                    gap_prior = 999.0
+                    blocked = False
+                    for psite, need in priors:
+                        g = _rect_rect_distance(
+                            x, z, hx, hz, psite["x"], psite["z"],
+                            psite["half_east"], psite["half_south"])
+                        if g < need:
+                            blocked = True
+                            break
+                        if g < gap_prior:
+                            gap_prior = g
+                    if blocked:
+                        z += step
+                        continue
+                    if _grid_rect_blocked(ps, nx, nz, x, z, hx, hz):
+                        z += step
+                        continue
+                    _arc, rdist, _rqx, _rqz = _route_projection(x, z)
+                    near = _closest_point_on_segments(x, z, segs) \
+                        if segs else None
+                    d_road = near[0] if near is not None else 1e9
+                    long_along_east = (ue_y >= ue_x) != (yaw == 90.0)
+                    route_east = _route_nearest(x, z) - x
+                    faces = 0 if ((route_east >= 0.0) == long_along_east) \
+                        else 1
+                    key = (0 if _replaces_row(x, z) else 1,
+                           round(rdist, 2), faces, round(d_road, 2),
+                           round(gap_spawn, 3), yaw, x, z)
+                    if best is None or key < best[0]:
+                        best = (key, {
+                            "x": x, "z": z, "yaw_deg": yaw,
+                            "scale_xy": scal["scale_xy"],
+                            "scale_z": scal["scale_z"],
+                            "half_east": hx, "half_south": hz,
+                            "height": scal["height"], "score": key,
+                            "gap_to_spawn": gap_spawn,
+                            "gap_to_prior_m": gap_prior,
+                            "route_lateral_m": rdist,
+                            "road_gap_m": d_road})
+                    z += step
+                x += step
+    if best is None:
+        warn("no site for the fifth landmark (%s); it needs a free "
+             "footprint >= %.0f m from every other landmark"
+             % (spec.get("name") or LANDMARK5_NAME,
+                float(spec.get("min_gap_t1") or LANDMARK5_MIN_GAP_T1_M)))
+        return None
+    site = best[1]
+    covered = []
+    removed = []
+    for row in rows:
+        if not _landmark_removable_row(row):
+            continue
+        a = math.radians(-float(row["rot"] or 0.0))
+        ca, sa = abs(math.cos(a)), abs(math.sin(a))
+        rhx = row["sx"] / 2.0 * ca + row["sz"] / 2.0 * sa
+        rhz = row["sx"] / 2.0 * sa + row["sz"] / 2.0 * ca
+        gap = _rect_rect_distance(row["x"], row["z"], rhx, rhz,
+                                  site["x"], site["z"],
+                                  site["half_east"], site["half_south"])
+        if gap < LANDMARK_OVERLAP_MARGIN_M:
+            removed.append(row["id"])
+            covered.append((gap, row["id"]))
+    covered.sort(key=lambda t: (round(t[0], 3), t[1]))
+    site["row_id"] = covered[0][1] if covered else "LANDMARK5"
+    site["removed"] = sorted(r for r in removed if r != site["row_id"])
+    return site
+
+
+def _gas_row_id(site, t1_site, t2_site):
+    """row id that still exists in the level: "GAS_STATION" is NOT in Walls.csv.
+
+    If the gas station's own row id collides with a tower row or is the
+    synthetic "GAS_STATION" (it never is - no row has that id), the row keeps
+    that id, so every landmark's row id can key landmark_by_row uniquely.
+    """
+    rid = str(site.get("row_id") or "GAS_STATION")
+    for tsite in (t1_site, t2_site):
+        if tsite is not None and str(tsite.get("row_id")) == rid:
+            rid = "GAS_STATION"
+    return rid
+
+
+def _route_nearest(x, z):
+    """Layout x of the point on the escape route nearest to (x, z)."""
+    best = None
+    for (x1, z1), (x2, z2) in zip(ESCAPE_ROUTE, ESCAPE_ROUTE[1:]):
+        vx, vz = x2 - x1, z2 - z1
+        length2 = vx * vx + vz * vz
+        if length2 <= 1e-9:
+            continue
+        t = ((x - x1) * vx + (z - z1) * vz) / length2
+        t = max(0.0, min(1.0, t))
+        qx, qz = x1 + vx * t, z1 + vz * t
+        d = math.hypot(x - qx, z - qz)
+        if best is None or d < best[0]:
+            best = (d, qx)
+    return best[1] if best is not None else x
+
+
+def _yaw_rotator(yaw_deg):
+    """Rotator with ONLY a yaw (turn about Z), built with keyword args.
+
+    The positional Rotator(roll, pitch, yaw) order is a trap: passing the yaw
+    as the SECOND positional argument sets PITCH, which tips the mesh onto its
+    side. The gas station (yaw 270) then had its local X extent vertical and
+    landed at base_z_cm = -832.4 (= -(mesh max_x) * scale) instead of 0. Both
+    towers happened to be at yaw 0, which is why only the station fell through
+    the ground. Keywords are order-proof; the positional fallback uses the
+    (roll, pitch, yaw) order.
+    """
+    yaw = float(yaw_deg)
+    for kwargs in ({"roll": 0.0, "pitch": 0.0, "yaw": yaw},
+                   {"pitch": 0.0, "yaw": yaw, "roll": 0.0},
+                   {"yaw": yaw}):
+        try:
+            return unreal.Rotator(**kwargs)
+        except Exception:
+            continue
+    return unreal.Rotator(0.0, 0.0, yaw)
+
+
+def spawn_landmark_mesh(actor_sub, site, info):
+    """Spawn a landmark mesh: XY scale + Z scale, base exactly on z = 0.
+
+    scale_xy / scale_z come from the site (towers: fixed 0.60 m of city per
+    mesh cm horizontally + a Z scale to their target height; gas station: one
+    UNIFORM scale). The actor is placed through locate_actor_for_center() with
+    the SAME scale3 it is given and a pure-YAW rotator (see _yaw_rotator), so
+    the mesh's GEOMETRY bottom sits on the ground whatever the import pivot is.
+    """
+    mesh = info["mesh"]
+    sxy = float(site["scale_xy"])
+    sz = float(site["scale_z"])
+    height_cm = (float(info["max"][2]) - float(info["min"][2])) * sz
+    target = unreal.Vector(float(site["z"]) * 100.0, float(site["x"]) * 100.0,
+                           height_cm / 2.0)
+    loc = locate_actor_for_center(target, mesh, (sxy, sxy, sz),
+                                  site["yaw_deg"])
+    actor = spawn_actor(actor_sub, unreal.StaticMeshActor, loc,
+                        _yaw_rotator(site["yaw_deg"]),
+                        "RC_Landmark_%s" % site["row_id"])
+    try:
+        actor.set_folder_path("%s/Buildings/Landmark" % GEN_FOLDER)
+    except Exception:
+        pass
+    comp = actor.static_mesh_component
+    comp.set_static_mesh(mesh)
+    try:
+        actor.set_actor_scale3d(unreal.Vector(sxy, sxy, sz))
+    except Exception:
+        pass
+    try:
+        comp.set_mobility(unreal.ComponentMobility.STATIC)
+    except Exception:
+        pass
+    force_block_all(actor)
+    return actor
+
+
+def landmark_base_z(actor):
+    """Measured world base Z (cm) of a placed actor's geometry box."""
+    try:
+        origin, extent = actor.get_actor_bounds(False)
+        return float(origin.z) - float(extent.z)
+    except Exception:
+        return None
+
+
+def plan_landmark(meshes, walls, roads, layout):
+    """Resolve + log BOTH landmark tower sites once per build.
+
+    Returns {"tower": site, "tower2": site2} with either value None when that
+    tower's asset is missing or no legal site exists. Tower 1 keeps its
+    original search; tower 2 is composed around tower 1 (>= 70 m away, the
+    opposite side of the escape route, ahead of the spawn, wide side facing
+    the route, empty lot preferred).
+    """
+    plans = {}
+    if getattr(meshes, "landmark", None) is None:
+        warn("Landmark: tower 1 (%s) NOT spawned: the mesh asset %s is not "
+             "available (re-run Content/Python/import_ruined_skyscraper.py)"
+             % (LANDMARK_NAME, LANDMARK_ASSET))
+    site1 = landmark_site(meshes, walls, roads, layout)
+    if site1 is not None:
+        site1["name"] = LANDMARK_NAME
+        plans["tower"] = site1
+    elif getattr(meshes, "landmark", None) is not None:
+        warn("Landmark: tower 1 (%s) NOT spawned: no legal site"
+             % LANDMARK_NAME)
+    if getattr(meshes, "landmark2", None) is None:
+        warn("Landmark: tower 2 (%s) NOT spawned: the mesh asset %s is not "
+             "available (re-run Content/Python/import_ruined_skyscraper.py)"
+             % (LANDMARK2_NAME, LANDMARK2_ASSET))
+    site2 = landmark_site2(meshes, walls, roads, layout, LANDMARK_TOWERS[1],
+                           site1)
+    if site2 is not None:
+        site2["name"] = LANDMARK2_NAME
+        # With no tower 1 there is no gap to report: landmark_site2 leaves
+        # gap_to_t1 at its 999 m sentinel in that case.
+        site2["t1_present"] = site1 is not None
+        plans["tower2"] = site2
+    elif getattr(meshes, "landmark2", None) is not None:
+        warn("Landmark: tower 2 (%s) NOT spawned: no legal site"
+             % LANDMARK2_NAME)
+    if getattr(meshes, "landmark3", None) is None:
+        warn("Landmark: gas station (%s) NOT spawned: the mesh asset %s is "
+             "not available (re-run Content/Python/"
+             "import_ruined_skyscraper.py)" % (LANDMARK3_NAME,
+                                               LANDMARK3_ASSET))
+    site3 = landmark_site3(meshes, walls, roads, layout, site1, site2)
+    if site3 is not None:
+        site3["name"] = LANDMARK3_NAME
+        site3["t1_present"] = False
+        site3["row_id"] = _gas_row_id(site3, site1, site2)
+        plans["station"] = site3
+    elif getattr(meshes, "landmark3", None) is not None:
+        warn("Landmark: gas station (%s) NOT spawned: no legal site"
+             % LANDMARK3_NAME)
+    # Fourth landmark: the user's dilapidated building. It keeps clear of every
+    # landmark already sited (tower 1, tower 2, gas station) and REPLACES the
+    # building rows under its footprint (see landmark_site4).
+    if getattr(meshes, "landmark4", None) is None:
+        warn("Landmark: dilapidated building (%s) NOT spawned: the mesh asset "
+             "%s is not available (re-run Content/Python/"
+             "import_ruined_skyscraper.py)" % (LANDMARK4_NAME,
+                                               LANDMARK4_ASSET))
+    site4 = landmark_site4(
+        meshes, walls, roads, layout, LANDMARK_TOWERS[3],
+        ((site1, LANDMARK4_MIN_GAP_T1_M),
+         (site2, LANDMARK4_MIN_GAP_T2_M),
+         (site3, LANDMARK4_MIN_GAP_T3_M)))
+    if site4 is not None:
+        site4["name"] = LANDMARK4_NAME
+        site4["t1_present"] = site1 is not None
+        # Reported through the existing "gap_to_tower1_m" log field: it is the
+        # smallest gap to ANY earlier landmark (towers and station).
+        if "gap_to_prior_m" in site4:
+            site4["gap_to_t1"] = site4["gap_to_prior_m"]
+        plans["tower4"] = site4
+    elif getattr(meshes, "landmark4", None) is not None:
+        warn("Landmark: dilapidated building (%s) NOT spawned: no legal site"
+             % LANDMARK4_NAME)
+    # Fifth landmark: the user's corner market. Same replace-existing
+    # semantics as landmark 4, keeps clear of all four earlier landmarks.
+    if getattr(meshes, "landmark5", None) is None:
+        warn("Landmark: corner market (%s) NOT spawned: the mesh asset "
+             "%s is not available (re-run Content/Python/"
+             "import_ruined_skyscraper.py)" % (LANDMARK5_NAME,
+                                               LANDMARK5_ASSET))
+    site5 = landmark_site5(
+        meshes, walls, roads, layout, LANDMARK_TOWERS[4],
+        ((site1, LANDMARK5_MIN_GAP_T1_M),
+         (site2, LANDMARK5_MIN_GAP_T2_M),
+         (site3, LANDMARK5_MIN_GAP_T3_M),
+         (site4, LANDMARK5_MIN_GAP_T4_M)))
+    if site5 is not None:
+        site5["name"] = LANDMARK5_NAME
+        site5["t1_present"] = site1 is not None
+        if "gap_to_prior_m" in site5:
+            site5["gap_to_t1"] = site5["gap_to_prior_m"]
+        plans["tower5"] = site5
+    elif getattr(meshes, "landmark5", None) is not None:
+        warn("Landmark: corner market (%s) NOT spawned: no legal site"
+             % LANDMARK5_NAME)
+    for which, site in sorted(plans.items()):
+        extra = ""
+        if site.get("t1_present") and "gap_to_t1" in site:
+            extra += " gap_to_tower1_m=%.1f" % site["gap_to_t1"]
+        if site.get("ahead_m") is not None:
+            extra += " ahead_of_spawn_m=%.1f road_gap_m=%.1f" % (
+                site["ahead_m"], site.get("road_gap_m", 0.0))
+        log("Landmark: %s row=%s height_m=%.1f world_centre_cm=(x=%.0f, "
+            "y=%.0f) world_size_m=(%.1f east x %.1f south x %.1f tall) "
+            "base_z_cm=0.0 scale_xy=%.2f scale_z=%.2f yaw=%.0f "
+            "gap_to_spawn_m=%.1f%s"
+            % (site["name"], site["row_id"], site["height"],
+               site["z"] * 100.0, site["x"] * 100.0,
+               site["half_east"] * 2.0, site["half_south"] * 2.0,
+               site["height"], site["scale_xy"], site["scale_z"],
+               site["yaw_deg"], site["gap_to_spawn"], extra))
+        if site["removed"]:
+            log("Landmark: %s skipped %d overlapping row(s): %s"
+                % (site["name"], len(site["removed"]),
+                   ", ".join(site["removed"])))
+    return plans
+
+
 def _hash01(text):
     """Deterministic 0..1 hash of a string (stable across processes)."""
     h = 2166136261
@@ -1204,8 +2941,72 @@ def yaw_rotate(yaw_deg, vx, vy):
     return (vx * ca - vy * sa, vx * sa + vy * ca)
 
 
+def building_fit_scales(info, size_m, quarter_turn_deg=0.0):
+    """Uncapped per-axis fit of `info`'s mesh into a row box.
+
+    Returns (raw_scale, extra_deg, (target_x, target_y, target_z)) in UE cm.
+    target_x/target_y are the UE X (layout z, north-south) and UE Y (layout x,
+    east-west) extents the mesh is fitted to; extra_deg is the 90 degree yaw
+    added so the mesh's LONG horizontal axis lines up with the footprint's long
+    axis (keeps the silhouette less distorted).
+
+    quarter_turn_deg is an optional extra 90 deg rotation chosen by the caller
+    (filler variety). It is folded into the same axis-alignment test, so the
+    footprint fit always accounts for the final orientation: a 90 degree turn
+    swaps the target extents, never the mesh's need to fill them.
+    """
+    sx, sz, h = (max(float(size_m[0]), 0.01), max(float(size_m[1]), 0.01),
+                 max(float(size_m[2]), 0.01))
+    msize = info["size"]          # cm, mesh local axes (X fwd, Y right, Z up)
+    mesh_long_x = msize[0] >= msize[1]
+    foot_long_x = sz >= sx
+    extra = 90.0 if (mesh_long_x != foot_long_x) else 0.0
+    quarter = (float(quarter_turn_deg) % 180.0)
+    if (extra + quarter) % 180.0 == 0.0:
+        target_x, target_y = sz * 100.0, sx * 100.0
+    else:
+        target_x, target_y = sx * 100.0, sz * 100.0
+    target_z = h * 100.0
+    raw = (target_x / msize[0], target_y / msize[1], target_z / msize[2])
+    return raw, extra, (target_x, target_y, target_z)
+
+
+def cap_fit_scale(raw, cap):
+    """Downward-only distortion cap on a per-axis fit scale triple.
+
+    Guarantees max(scale)/min(scale) <= max(cap, 1.0) while ONLY ever shrinking
+    an axis: no axis is stretched past what the exact fit asked for, so the
+    mesh can never end up poking outside its row box.
+
+      1. the larger horizontal axis is shrunk so it is at most cap x the
+         smaller one (an elongated footprint stops squashing the building);
+      2. Z is shrunk so it is at most cap x the horizontal mean (a tall row
+         stops stretching the building into a skyscraper);
+      3. if Z is nevertheless far BELOW the horizontal mean (a low, wide row),
+         both horizontals are shrunk to cap x Z, so the building cannot be
+         flattened into a slab either.
+
+    The result is the mesh's own proportions within +/-cap; whatever is left
+    uncovered is empty row space around the building, which is the intended
+    trade (a smaller natural building instead of a melted one).
+    """
+    sx, sy, sz = float(raw[0]), float(raw[1]), float(raw[2])
+    cap = max(float(cap), 1.0)
+    lo = min(sx, sy)
+    if lo > 0.0:
+        sx = min(sx, lo * cap)
+        sy = min(sy, lo * cap)
+    mean_xy = math.sqrt(sx * sy)
+    sz = min(sz, mean_xy * cap)
+    if sz > 0.0:
+        sx = min(sx, sz * cap)
+        sy = min(sy, sz * cap)
+    return (sx, sy, sz)
+
+
 def spawn_building_mesh(actor_sub, label, center_loc, size_m, yaw_deg, info,
-                        subfolder="Buildings", material=None):
+                        subfolder="Buildings", material=None, xy_jitter=None,
+                        max_distortion=None, quarter_turn_deg=0.0):
     """Spawn one imported building mesh filling an exact footprint + height.
 
     center_loc: unreal.Vector of the target box centre (UE cm).
@@ -1215,33 +3016,55 @@ def spawn_building_mesh(actor_sub, label, center_loc, size_m, yaw_deg, info,
     offset so the mesh bounding box fills the row box exactly even when the
     asset pivot/origin is off-centre, honouring rot_deg.
 
+    xy_jitter: optional (fx, fy) multipliers applied to the HORIZONTAL scale
+        only, so repeated filler meshes are not pixel-identical clones. The Z
+        scale is never touched (the row height must still be filled exactly),
+        and the bbox-centre offset uses the jittered scale so the geometry stays
+        centred on the row. Default None = exact fit (landmark / shell path).
+
+    max_distortion: optional cap (e.g. FILLER_MAX_AXIS_DISTORTION) that clamps
+    the per-axis scale so the mesh keeps its own proportions (see
+    cap_fit_scale). Default None = exact box fit, which is what the landmark
+    and shell callers want. When a cap is active the mesh no longer fills the
+    row: it is centred on the row footprint and its base still sits on the row
+    ground plane, leaving empty row space around it.
+
+    quarter_turn_deg: optional extra yaw (90 degree steps) for variety; the
+    footprint fit accounts for it (see building_fit_scales).
+
     NOTE: uses the real measured bounds centre, so an asset whose pivot is at
     its min corner (as SM_Cube/SM_Plane are) lands correctly too.
     """
-    sx, sz, h = (max(float(size_m[0]), 0.01), max(float(size_m[1]), 0.01),
-                 max(float(size_m[2]), 0.01))
+    raw, extra, _target = building_fit_scales(info, size_m, quarter_turn_deg)
     msize = info["size"]          # cm, mesh local axes (X fwd, Y right, Z up)
     morigin = info["origin"]      # cm, mesh local axes: bounds CENTRE
-    # Layout -> UE: UE X = layout z (north-south), UE Y = layout x (east-west).
-    # Add a 90 deg yaw when the mesh's long horizontal axis does not match the
-    # footprint's long axis, which keeps the silhouette less distorted.
-    mesh_long_x = msize[0] >= msize[1]
-    foot_long_x = sz >= sx
-    extra = 90.0 if (mesh_long_x != foot_long_x) else 0.0
-    if extra == 0.0:
-        target_x, target_y = sz * 100.0, sx * 100.0
-    else:
-        target_x, target_y = sx * 100.0, sz * 100.0
-    target_z = h * 100.0
-    scale = (target_x / msize[0], target_y / msize[1], target_z / msize[2])
-    total_yaw = float(yaw_deg) + extra
+    scale = raw
+    if max_distortion is not None:
+        scale = cap_fit_scale(scale, max_distortion)
+    if xy_jitter is not None:
+        # Horizontal-only per-row scale jitter (filler variety): Z untouched.
+        # Applied AFTER the cap, then re-capped, so the jitter can never
+        # reintroduce a melted axis.
+        scale = (scale[0] * float(xy_jitter[0]),
+                 scale[1] * float(xy_jitter[1]), scale[2])
+        if max_distortion is not None:
+            scale = cap_fit_scale(scale, max_distortion)
+    total_yaw = float(yaw_deg) + extra + (float(quarter_turn_deg) % 360.0)
     # Offset the mesh bbox centre back onto the target box centre.
     cx_local = morigin[0] * scale[0]
     cy_local = morigin[1] * scale[1]
-    cz_local = morigin[2] * scale[2]
+    # Vertical: keep the mesh BASE on the row's ground plane (row box bottom)
+    # so a clamped, smaller building still stands on the ground instead of
+    # floating. For an exact fit this is identical to centring the bbox.
+    #   row box bottom   = center_loc.z - h*100/2
+    #   local bbox min z = morigin[2] - msize[2]/2   (morigin is the bounds
+    #                      CENTRE, so the min corner is centre - size/2)
+    # Local Z is unaffected by yaw, so this needs no rotation.
+    h_cm = max(float(size_m[2]), 0.01) * 100.0
+    row_base_z = center_loc.z - h_cm / 2.0
+    cz_local = row_base_z - (morigin[2] - msize[2] / 2.0) * scale[2]
     rx, ry = yaw_rotate(total_yaw, cx_local, cy_local)
-    actor_loc = unreal.Vector(center_loc.x - rx, center_loc.y - ry,
-                              center_loc.z - cz_local)
+    actor_loc = unreal.Vector(center_loc.x - rx, center_loc.y - ry, cz_local)
     actor = spawn_actor(
         actor_sub, unreal.StaticMeshActor, actor_loc,
         unreal.Rotator(0.0, total_yaw, 0.0), label)
@@ -1479,18 +3302,83 @@ def build_roads(actor_sub, meshes, roads):
     return count
 
 
-def build_walls(actor_sub, meshes, walls, roads=None):
+def build_walls(actor_sub, meshes, walls, roads=None, layout=None):
     count = 0
     n_mesh = 0
     n_enterable = 0
+    n_user_glb = 0
+    n_landmark = 0
+    n_landmark_removed = 0
     n_cube_fallback = 0
     edge_fallback = 0
     n_block = 0
+    n_no_model = 0
+    # Filler rows dropped because their footprint needs more per-axis scale
+    # distortion than FILLER_MAX_AXIS_DISTORTION (see cap_fit_scale). An empty
+    # lot beats a melted, walkable-roof building.
+    n_distortion_dropped = 0
+    distortion_dropped_ids = []
+    # Cross-row state for the filler pool: the mesh names of the two most
+    # recently placed filler rows, so the mesh pick can refuse to repeat one
+    # of them side by side.
+    filler_prev_names = []
     used = {}
     # Which 'building' rows become enterable structures (needs the imported
     # SM_Struct_* set and the road graph for facing). Empty when the assets are
     # missing: every row then keeps its current shell/box treatment.
-    enterable = plan_enterables(meshes, walls, roads or [])
+    # Enterable SM_Struct_* placements are OFF when the user GLB pool is
+    # active: the user asked for EVERY building to be one of their own GLBs.
+    # The plan still feeds meshes.enterable_plan_hint only when non-empty.
+    if getattr(meshes, "user_glb_pool", None):
+        enterable = {}
+        log("enterable structures replaced by user GLB pool")
+    else:
+        enterable = plan_enterables(meshes, walls, roads or [])
+    # Published BEFORE the landmark search so the second tower can block the
+    # enterable structures' footprints (they are already placed and must not
+    # be covered by it).
+    meshes.enterable_plan_hint = enterable
+    # LANDMARK: the one BIG ruined skyscraper. It claims ONE site (logged as
+    # "Landmark:" on every build) and any other removable row its footprint
+    # would overlap is skipped. None only when the mesh asset is missing.
+    landmark_plans = plan_landmark(meshes, walls, roads or [], layout or {})
+    meshes.landmark_plan = landmark_plans
+    # row_id -> (site, info) for every tower that has a site this build.
+    landmark_by_row = {}
+    for which, info_attr in (("tower", "landmark"),
+                             ("tower2", "landmark2"),
+                             ("station", "landmark3"),
+                             ("tower4", "landmark4"),
+                             ("tower5", "landmark5")):
+        site = landmark_plans.get(which)
+        if site is None:
+            continue
+        landmark_by_row[site["row_id"]] = (site, getattr(meshes, info_attr))
+    landmark_removed = set()
+    for _s in landmark_plans.values():
+        landmark_removed.update(_s["removed"])
+    landmark_removed -= set(landmark_by_row)
+    wall_ids = set(str(f(w, "id", "wall_%d" % i)).strip()
+                   for i, w in enumerate(walls))
+    # Landmarks whose site covers NO Walls.csv row (e.g. the gas station on an
+    # empty lot) cannot be spawned from inside the row loop, so they are
+    # placed here instead. Same helper, same log line.
+    for _rid, (_site, _info) in sorted(landmark_by_row.items()):
+        if _rid in wall_ids or _info is None:
+            continue
+        actor = spawn_landmark_mesh(actor_sub, _site, _info)
+        base_z = landmark_base_z(actor)
+        log("Landmark: placed %s row=%s world_centre_cm=(x=%.0f, y=%.0f) "
+            "world_size_m=(%.1f east x %.1f south x %.1f tall) "
+            "base_z_cm=%s scale_xy=%.2f scale_z=%.2f yaw=%.0f actor=%s"
+            % (_site["name"], _site["row_id"], _site["z"] * 100.0,
+               _site["x"] * 100.0, _site["half_east"] * 2.0,
+               _site["half_south"] * 2.0, _site["height"],
+               "n/a" if base_z is None else "%.1f" % base_z,
+               _site["scale_xy"], _site["scale_z"], _site["yaw_deg"],
+               actor.get_name()))
+        used[_site["name"]] = used.get(_site["name"], 0) + 1
+        # n_landmark is tallied once, below, for every non-row landmark.
     for i, w in enumerate(walls):
         x = f_float(w, "x_m", CITY_W_M / 2.0)
         z = f_float(w, "z_m", CITY_H_M / 2.0)
@@ -1527,6 +3415,118 @@ def build_walls(actor_sub, meshes, walls, roads=None):
         # becomes that structure (walkable ground floor, per-poly collision,
         # openings turned towards the nearest road). The city-edge skyline and
         # the gate towers were excluded from the plan, so they stay solid boxes.
+        # Any row the landmark tower would overlap is skipped entirely ("just
+        # clear some buildings"): the removable kinds only, so the walls, the
+        # escape route and the gate set pieces can never be removed.
+        if str(wid).strip() in landmark_removed:
+            # Counted as built: the row was processed and deliberately removed
+            # (cleared for the landmark tower), so the CSV-vs-built tally in
+            # validate() stays exact.
+            n_landmark_removed += 1
+            count += 1
+            continue
+        # A landmark row: one of the two BIG skyscrapers, footprint centred on
+        # its site, base on the ground, height / scale from its own spec.
+        lm = landmark_by_row.get(str(wid).strip())
+        if lm is not None:
+            lm_site, lm_info = lm
+            actor = spawn_landmark_mesh(actor_sub, lm_site, lm_info)
+            base_z = landmark_base_z(actor)
+            log("Landmark: placed %s row=%s world_centre_cm=(x=%.0f, y=%.0f) "
+                "world_size_m=(%.1f east x %.1f south x %.1f tall) "
+                "base_z_cm=%s scale_xy=%.2f scale_z=%.2f yaw=%.0f actor=%s"
+                % (lm_site["name"], lm_site["row_id"],
+                   lm_site["z"] * 100.0, lm_site["x"] * 100.0,
+                   lm_site["half_east"] * 2.0, lm_site["half_south"] * 2.0,
+                   lm_site["height"],
+                   "n/a" if base_z is None else "%.1f" % base_z,
+                   lm_site["scale_xy"], lm_site["scale_z"],
+                   lm_site["yaw_deg"], actor.get_name()))
+            used[lm_site["name"]] = used.get(lm_site["name"], 0) + 1
+            n_landmark += 1
+            count += 1
+            continue
+        # USER-GLB POOL: when the user's own building GLBs are available every
+        # 'building' row becomes one of them (no Tripo shells, no enterable
+        # SM_Struct_*, no greybox). Deterministic per row id so regeneration
+        # is stable. Landmark rows and GATE_/START_ set pieces keep priority.
+        pool = getattr(meshes, "user_glb_pool", None) or {}
+        if (kind == "building" and pool
+                and not str(wid).upper().startswith(("GATE_", "START_"))
+                and str(wid).strip().upper() not in FORCE_SOLID_BOX_IDS):
+            pool_names = sorted(pool)
+            # ANTI-ADJACENCY mesh pick (deterministic, no counter state):
+            # the flat hash picks a base index; if that mesh is the SAME as
+            # one of the two most recently placed FILLER rows, the pick is
+            # re-rolled by a stride derived from the row's OWN hash plus the
+            # number of consecutive collisions, so identical clones never
+            # stand side by side and regeneration stays bit-stable.
+            base_idx = int(_hash01(str(wid) + "|glb") *
+                           len(pool_names)) % len(pool_names)
+            # The re-roll is (base + number of consecutive collisions) mod
+            # pool size: both terms are deterministic (the row's own hash and
+            # the already-placed neighbours), never a running RNG.
+            chain_total = 0
+            pname = pool_names[base_idx]
+            for _attempt in range(len(pool_names)):
+                pname = pool_names[(base_idx + chain_total) % len(pool_names)]
+                if pname not in filler_prev_names:
+                    break
+                chain_total += 1
+            pinfo = pool[pname]
+            # MELT GUARD: the raw per-axis fit needed by this row, measured in
+            # its BEST orientation (quarter turn 0 = long axis on long axis).
+            # When the footprint is also strongly elongated AND the fit would
+            # need more than the distortion cap, the row is DROPPED (nothing
+            # spawned, counted) - an empty lot reads better than a melted
+            # building whose roof becomes a walkable ramp (UE WalkableFloorAngle
+            # ~45 deg turns any shallow roof slope into a hill zombies climb).
+            raw_scale, _extra, _targets = building_fit_scales(
+                pinfo, (sx, sz, h), 0.0)
+            _smax, _smin = max(raw_scale), min(raw_scale)
+            need_ratio = (_smax / _smin) if _smin > 0.0 else 1.0
+            aspect = max(sx, sz) / max(min(sx, sz), 0.01)
+            if (aspect > FILLER_ASPECT_DROP
+                    and need_ratio > FILLER_MAX_AXIS_DISTORTION):
+                n_distortion_dropped += 1
+                distortion_dropped_ids.append(str(wid))
+                # Counted as a processed row so the CSV-vs-built tally in
+                # validate() still matches exactly one built row per CSV row.
+                count += 1
+                continue
+            # Remember this row as one of the two most recent filler rows (only
+            # rows that actually SPAWN a building occupy a slot).
+            filler_prev_names = ([pname] + filler_prev_names)[:2]
+            # FILLER VARIETY without new meshes: the pool is only three
+            # non-landmark GLBs, so 157 rows would otherwise be identical
+            # clones.
+            #   * quarter turn in 90 degree steps (the fit accounts for it) and
+            #     a +/-8 deg yaw jitter, so no two neighbours share a heading;
+            #   * an independent horizontal scale jitter in [0.85, 1.15] per
+            #     axis, applied AFTER the distortion cap and re-capped, so the
+            #     jitter can never reintroduce a melted shape;
+            #   * the distortion cap itself (spawn_building_mesh
+            #     max_distortion) so the mesh keeps its own proportions; the
+            #     row simply keeps a smaller building centred in it.
+            # Landmark placements never go through here (they keep their exact
+            # scale_xy / scale_z).
+            quarter = 90.0 * (int(_hash01(str(wid) + "|qtr") * 4.0) % 4)
+            yaw_jitter = (2.0 * _hash01(str(wid) + "|yjit") - 1.0) * \
+                FILLER_YAW_JITTER_DEG
+            jx = (1.0 - FILLER_XY_JITTER) + \
+                (2.0 * FILLER_XY_JITTER) * _hash01(str(wid) + "|sjx")
+            jy = (1.0 - FILLER_XY_JITTER) + \
+                (2.0 * FILLER_XY_JITTER) * _hash01(str(wid) + "|sjy")
+            spawn_building_mesh(actor_sub, "RC_Building_%s" % wid,
+                                loc, (sx, sz, h), yaw + yaw_jitter, pinfo,
+                                subfolder="Buildings/UserGLB",
+                                xy_jitter=(jx, jy),
+                                max_distortion=FILLER_MAX_AXIS_DISTORTION,
+                                quarter_turn_deg=quarter)
+            used["GLB:" + pname] = used.get("GLB:" + pname, 0) + 1
+            n_user_glb += 1
+            count += 1
+            continue
         plan = enterable.get(str(wid).strip())
         if kind == "building" and plan is not None:
             spawn_enterable_mesh(actor_sub, "RC_Enterable_%s" % wid,
@@ -1551,12 +3551,29 @@ def build_walls(actor_sub, meshes, walls, roads=None):
                 n_mesh += 1
                 count += 1
                 continue
-            # Asset set missing -> keep the greybox cube so the row still
-            # occupies its exact collision volume.
+            # No Tripo shell for this building row: the row is DROPPED (see
+            # the NO_BOX_KINDS gate below), never filled with a greybox cube.
             n_cube_fallback += 1
+            n_no_model += 1
+            count += 1
+            continue
         elif kind == "building":
+            # City-edge / skyline backdrop / gate-tower row with no Tripo mesh
+            # chain: dropped too when it is not a keep-box set piece.
             n_cube_fallback += 1
             edge_fallback += 1
+        # --- NO prototype boxes for model-only kinds -----------------------
+        # The user is replacing the greybox city with their own 3D models, so
+        # a row of kind building / ruin / rubble / pillar / overhead / cylinder
+        # / boxcar / prop that got no imported mesh spawns NOTHING at all
+        # (it is counted as an intentionally removed row). Only the structural
+        # barrier kinds (perimeter / bunker / blastdoor / barrier / fence) and
+        # the GATE_ set pieces may still be prototype boxes.
+        if kind in NO_BOX_KINDS and not str(wid).upper().startswith(
+                KEEP_BOX_ID_PREFIXES):
+            n_no_model += 1
+            count += 1
+            continue
         mesh = meshes.cube
         if kind in ("ramp", "stairs"):
             mesh = meshes.ramp or meshes.cube
@@ -1581,10 +3598,39 @@ def build_walls(actor_sub, meshes, walls, roads=None):
         if blocking:
             n_block += 1
         count += 1
-    log("walls/blocks: %d (enterable structures: %d, shell meshes: %d, "
-        "cube fallback: %d, edge-ring solid boxes: %d, explicitly blocking: %d)"
-        % (count, n_enterable, n_mesh, n_cube_fallback, edge_fallback,
-           n_block))
+    # Intentionally removed rows (landmark overlap + rows with no imported
+    # model) still count as BUILT for the CSV-vs-built tally in validate():
+    # they were processed and deliberately dropped, not lost.
+    meshes.walls_removed = n_no_model
+    meshes.walls_landmark_removed = n_landmark_removed
+    # Rows that no longer exist in the level (cleared for a landmark tower or
+    # occupied by one), so later passes (interior hordes) never target a
+    # vanished building.
+    meshes.landmark_rows_gone = sorted(
+        set(landmark_removed) | set(landmark_by_row))
+    # Landmark sites that cover NO Walls.csv row were already placed above;
+    # count them so the "landmark: N" tally matches what is in the level.
+    n_landmark += sum(1 for _rid, (_s, _i) in landmark_by_row.items()
+                      if _rid not in wall_ids and _i is not None)
+    log("Boxes: removed %d rows (no imported model - no greybox stand-in)"
+        % n_no_model)
+    log("walls/blocks: %d (landmark: %d, landmark-overlap rows: %d, "
+        "rows with no model removed: %d, enterable structures: %d, "
+        "user GLB pool: %d, filler rows dropped for distortion: %d, "
+        "shell meshes: %d, cube fallback: %d, "
+        "explicitly blocking: %d)"
+        % (count, n_landmark, n_landmark_removed, n_no_model, n_enterable,
+           n_user_glb, n_distortion_dropped, n_mesh, n_cube_fallback, n_block))
+    # Distortion cap report: which filler rows were left EMPTY rather than
+    # stretched past FILLER_MAX_AXIS_DISTORTION, and confirmation that the
+    # landmark placements are untouched by the filler-path changes.
+    log("filler distortion cap: max axis ratio %.2f, aspect drop > %.2f; "
+        "dropped %d row(s)%s; landmark placements unchanged (still %d)"
+        % (FILLER_MAX_AXIS_DISTORTION, FILLER_ASPECT_DROP,
+           n_distortion_dropped,
+           (": " + ", ".join(distortion_dropped_ids))
+           if distortion_dropped_ids else "",
+           n_landmark))
     if used:
         log("building mesh mix: %s" % ", ".join(
             "%s=%d" % (k, used[k]) for k in sorted(used)))
@@ -1760,6 +3806,11 @@ def interior_horde_targets(meshes, hordes):
     plan = getattr(meshes, "enterable_plan", None) or {}
     if not plan or not hordes:
         return []
+    # Rows the landmark cleared are GONE from the level: never re-home a horde
+    # into a building that no longer exists (it would leave the zombies in
+    # mid-air with no navmesh). Such a horde simply stays on its CSV home cell,
+    # which is a sensible ground position.
+    gone = set(getattr(meshes, "landmark_rows_gone", None) or [])
     by_id = {}
     for hb in hordes:
         hid = str(f(hb, "id", "")).strip()
@@ -1776,7 +3827,7 @@ def interior_horde_targets(meshes, hordes):
         hz = f_float(row, "z_m", CITY_H_M / 2.0)
         cand = []
         for wid, p in plan.items():
-            if wid in taken:
+            if wid in taken or wid in gone:
                 continue
             e = p.get("entry", {})
             cand.append((math.hypot(e.get("x", hx) - hx,
@@ -2249,14 +4300,9 @@ def spawn_prop(actor_sub, meshes, label, x_m, z_m, yaw_deg, target_m,
             return actor, True
         except Exception as exc:
             warn("prop %s spawn failed (%s); using fallback" % (which, exc))
-    # Prototype fallback keeps the scene populated even without the FBX set.
-    h = float(target_m)
-    actor = spawn_box(actor_sub, meshes, label, three_to_ue(x_m, z_m,
-                                                            h * 50.0),
-                      (h * 0.8, h * 0.8, h), yaw_deg,
-                      mesh=fallback_mesh, mat=fallback_mat,
-                      subfolder=subfolder)
-    return actor, False
+    # NO prototype box stand-in: the city is being rebuilt from the user's own
+    # models, so a decoration that has no imported prop mesh is simply skipped.
+    return None, False
 
 
 def spawn_fire_light(actor_sub, x_m, z_m, z_cm=140.0):
@@ -2558,6 +4604,10 @@ def validate(layout, built):
     ok = True
     rows = [
         ("districts(labels)", len(layout["districts"]), built.get("labels", 0)),
+        # Walls.csv rows are all PROCESSED: a row that the generator
+        # intentionally dropped (cleared for the landmark tower, or a row of a
+        # kind that gets no prototype box and had no imported model) still
+        # counts here, so the CSV-vs-built tally stays exact.
         ("walls", len(layout["walls"]), built.get("walls", 0)),
         ("roads", len(layout["roads"]), built.get("roads", 0)),
         ("covers", len(layout["covers"]), built.get("covers", 0)),
@@ -2635,7 +4685,7 @@ def main():
     build_ground(actor_sub, meshes)
     built["roads"] = build_roads(actor_sub, meshes, layout["roads"])
     built["walls"] = build_walls(actor_sub, meshes, layout["walls"],
-                                 layout["roads"])
+                                 layout["roads"], layout)
     build_navmesh(actor_sub)
     built["spawns"] = build_spawns(actor_sub, layout["spawns"])
     n, n_real = build_covers(actor_sub, meshes, layout["covers"])

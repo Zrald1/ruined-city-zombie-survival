@@ -23,8 +23,13 @@ void URCBalanceData::ResetToDefaults()
 	NoiseVaultAlarm = 38.0f; NoiseSiren = 65.0f;
 	LoudThresholdRadius = 28.0f; NoiseMeterDecayTime = 2.0f;
 
-	ZombieWanderSpeed = 1.1f; ZombieInvestigateSpeed = 2.2f; ZombieChaseSpeed = 3.1f;
-	WolfChaseSpeed = 12.0f;
+	// Horde chase speeds = SprintSpeed (5.8) x per-kind multiplier:
+	// Walker 1.25 -> 7.25, Runner 1.5 -> 8.7, Brute 1.75 -> 10.15, Wolf 2.25 -> 13.05.
+	ZombieWanderSpeed = 1.1f; ZombieInvestigateSpeed = 2.2f;
+	HordeChaseMultWalker = 1.25f; HordeChaseMultRunner = 1.5f;
+	HordeChaseMultBrute = 1.75f; HordeChaseMultWolf = 2.25f;
+	ZombieChaseSpeed = 7.25f; ZombieChaseSpeedRunner = 8.7f;
+	ZombieChaseSpeedBrute = 10.15f; WolfChaseSpeed = 13.05f;
 	ZombieSightRange = 18.0f; ZombieSightHalfAngle = 35.0f; ZombieSightCovered = 5.5f;
 	ZombieAttackRange = 1.8f; ZombieAttackDamage = 25.0f;
 	ZombieAttackCooldown = 1.2f; ZombieReturnTime = 8.0f;
@@ -42,6 +47,48 @@ void URCBalanceData::ResetToDefaults()
 
 	PistolMagSize = 12; MedkitHeal = 50.0f;
 	WedgeMinDist = 2.5f; WedgeMaxDist = 5.0f;
+	EnforceHordeSpeedFloors();
+}
+
+void URCBalanceData::EnforceHordeSpeedFloors()
+{
+	// Horde contract: per-kind chase speed = SprintSpeed x mult (Walker 1.25,
+	// Runner 1.5, Brute 1.75, Wolf 2.25). CSV/data assets can raise a kind's
+	// speed but can never undercut its floor. Multipliers are clamped to a sane
+	// positive band so a bad CSV cannot collapse the horde to a crawl or make it
+	// teleport.
+	HordeChaseMultWalker = FMath::Clamp(HordeChaseMultWalker, 0.25f, 8.0f);
+	HordeChaseMultRunner = FMath::Clamp(HordeChaseMultRunner, 0.25f, 8.0f);
+	HordeChaseMultBrute = FMath::Clamp(HordeChaseMultBrute, 0.25f, 8.0f);
+	HordeChaseMultWolf = FMath::Clamp(HordeChaseMultWolf, 0.25f, 8.0f);
+	const float Sprint = FMath::Max(0.1f, SprintSpeed);
+	auto ClampKind = [Sprint](float& Speed, float Mult, const TCHAR* Name)
+	{
+		const float Floor = Mult * Sprint;
+		if (Speed < Floor)
+		{
+			UE_LOG(LogRC, Warning, TEXT("URCBalanceData: %s %.2f below horde floor %.2f; clamped."),
+				Name, Speed, Floor);
+			Speed = Floor;
+		}
+	};
+	ClampKind(ZombieChaseSpeed, HordeChaseMultWalker, TEXT("ZombieChaseSpeed"));
+	ClampKind(ZombieChaseSpeedRunner, HordeChaseMultRunner, TEXT("ZombieChaseSpeedRunner"));
+	ClampKind(ZombieChaseSpeedBrute, HordeChaseMultBrute, TEXT("ZombieChaseSpeedBrute"));
+	ClampKind(WolfChaseSpeed, HordeChaseMultWolf, TEXT("WolfChaseSpeed"));
+}
+
+float URCBalanceData::GetKindChaseSpeed(int32 KindIndex) const
+{
+	// KindIndex mirrors EZombieKind: Runner 0, Walker 1, Brute 2, Wolf 3.
+	switch (KindIndex)
+	{
+	case 0: return ZombieChaseSpeedRunner;
+	case 2: return ZombieChaseSpeedBrute;
+	case 3: return WolfChaseSpeed;
+	case 1:
+	default: return ZombieChaseSpeed;
+	}
 }
 
 FString URCBalanceData::GetDefaultBalancePath()
@@ -78,6 +125,8 @@ bool URCBalanceData::LoadFromCSV(const FString& AbsolutePath, FString& OutError)
 	Content.ParseIntoArrayLines(Lines);
 	int32 Applied = 0;
 	TArray<FString> Unknown;
+	// Reset first so a partial CSV never keeps stale values from a prior load.
+	ResetToDefaults();
 	for (FString& RawLine : Lines)
 	{
 		const FString Line = RawLine.TrimStartAndEnd();
@@ -99,6 +148,8 @@ bool URCBalanceData::LoadFromCSV(const FString& AbsolutePath, FString& OutError)
 			Unknown.Add(Key.TrimStartAndEnd());
 		}
 	}
+	// Horde speed contract wins over whatever the CSV said.
+	EnforceHordeSpeedFloors();
 	if (Unknown.Num() > 0)
 	{
 		OutError = FString::Printf(TEXT("%d rows applied, %d unknown keys: %s"),
@@ -155,7 +206,10 @@ bool URCBalanceData::ApplyKeyValue(const FString& Key, const FString& Value)
 	RC_APPLY_FLOAT(NoiseVaultAlarm) RC_APPLY_FLOAT(NoiseSiren)
 	RC_APPLY_FLOAT(LoudThresholdRadius) RC_APPLY_FLOAT(NoiseMeterDecayTime)
 	RC_APPLY_FLOAT(ZombieWanderSpeed) RC_APPLY_FLOAT(ZombieInvestigateSpeed) RC_APPLY_FLOAT(ZombieChaseSpeed)
+	RC_APPLY_FLOAT(ZombieChaseSpeedRunner) RC_APPLY_FLOAT(ZombieChaseSpeedBrute)
 	RC_APPLY_FLOAT(WolfChaseSpeed)
+	RC_APPLY_FLOAT(HordeChaseMultWalker) RC_APPLY_FLOAT(HordeChaseMultRunner)
+	RC_APPLY_FLOAT(HordeChaseMultBrute) RC_APPLY_FLOAT(HordeChaseMultWolf)
 	RC_APPLY_FLOAT(ZombieSightRange) RC_APPLY_FLOAT(ZombieSightHalfAngle) RC_APPLY_FLOAT(ZombieSightCovered)
 	RC_APPLY_FLOAT(ZombieAttackRange) RC_APPLY_FLOAT(ZombieAttackDamage)
 	RC_APPLY_FLOAT(ZombieAttackCooldown) RC_APPLY_FLOAT(ZombieReturnTime)
@@ -187,7 +241,10 @@ void URCBalanceData::AppendAllRows(TArray<FString>& OutLines) const
 	RC_ROW_FLOAT(NoiseVaultAlarm) RC_ROW_FLOAT(NoiseSiren)
 	RC_ROW_FLOAT(LoudThresholdRadius) RC_ROW_FLOAT(NoiseMeterDecayTime)
 	RC_ROW_FLOAT(ZombieWanderSpeed) RC_ROW_FLOAT(ZombieInvestigateSpeed) RC_ROW_FLOAT(ZombieChaseSpeed)
+	RC_ROW_FLOAT(ZombieChaseSpeedRunner) RC_ROW_FLOAT(ZombieChaseSpeedBrute)
 	RC_ROW_FLOAT(WolfChaseSpeed)
+	RC_ROW_FLOAT(HordeChaseMultWalker) RC_ROW_FLOAT(HordeChaseMultRunner)
+	RC_ROW_FLOAT(HordeChaseMultBrute) RC_ROW_FLOAT(HordeChaseMultWolf)
 	RC_ROW_FLOAT(ZombieSightRange) RC_ROW_FLOAT(ZombieSightHalfAngle) RC_ROW_FLOAT(ZombieSightCovered)
 	RC_ROW_FLOAT(ZombieAttackRange) RC_ROW_FLOAT(ZombieAttackDamage)
 	RC_ROW_FLOAT(ZombieAttackCooldown) RC_ROW_FLOAT(ZombieReturnTime)

@@ -64,11 +64,34 @@ public:
 	float ZombieWanderSpeed = 1.1f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Zombie")
 	float ZombieInvestigateSpeed = 2.2f;
+	/** Horde chase speed, Walker kind (the base humanoid). Also the generic
+	 *  fallback for a zombie without a resolvable kind. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Zombie")
-	float ZombieChaseSpeed = 3.1f;
-	/** Wolf-variant chase speed; must exceed 2x SprintSpeed (>=11.6). */
+	float ZombieChaseSpeed = 7.25f;
+	/** Horde chase speed, Runner kind (the fast light humanoid). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Zombie")
-	float WolfChaseSpeed = 12.0f;
+	float ZombieChaseSpeedRunner = 8.7f;
+	/** Horde chase speed, Brute kind (the big heavy humanoid). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Zombie")
+	float ZombieChaseSpeedBrute = 10.15f;
+	/** Wolf-variant chase speed (quadruped, fastest). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Zombie")
+	float WolfChaseSpeed = 13.05f;
+	/**
+	 * Horde chase-speed contract, as multiples of the player's SprintSpeed:
+	 * Walker 1.25 / Runner 1.5 / Brute 1.75 / Wolf 2.25. EnforceHordeSpeedFloors
+	 * clamps each per-kind chase speed up to SprintSpeed * mult, so no CSV or
+	 * data asset can undercut the horde (and cannot silently inflate it either:
+	 * the multiplier is the contract, the per-kind speed is the tuning knob).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Zombie")
+	float HordeChaseMultWalker = 1.25f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Zombie")
+	float HordeChaseMultRunner = 1.5f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Zombie")
+	float HordeChaseMultBrute = 1.75f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Zombie")
+	float HordeChaseMultWolf = 2.25f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Zombie")
 	float ZombieSightRange = 18.0f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Zombie")
@@ -140,6 +163,18 @@ public:
 	float WedgeMinDist = 2.5f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RC|Squad")
 	float WedgeMaxDist = 5.0f;
+
+	/**
+	 * Endless-horde speed contract (multipliers of SprintSpeed 5.8):
+	 * Walker 1.25x -> 7.25, Runner 1.5x -> 8.7, Brute 1.75x -> 10.15,
+	 * Wolf 2.25x -> 13.05. Applied after any CSV load so no CSV/data asset can
+	 * undercut the horde chase speeds (nor set them below the per-kind contract).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "RC|Balance")
+	void EnforceHordeSpeedFloors();
+
+	/** Chase speed for one kind in m/s (per-kind field, floored by mult*Sprint). */
+	float GetKindChaseSpeed(int32 KindIndex) const;
 
 	/** Absolute editor path of the canonical CSV (ProjectContentDir-based). */
 	UFUNCTION(BlueprintCallable, Category = "RC|Balance")

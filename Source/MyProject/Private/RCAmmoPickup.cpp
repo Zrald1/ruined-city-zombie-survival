@@ -73,11 +73,18 @@ void ARCAmmoPickup::Tick(float DeltaSeconds)
 void ARCAmmoPickup::NotifyActorBeginOverlap(AActor* OtherActor)
 {
 	Super::NotifyActorBeginOverlap(OtherActor);
+	if (bCollected)
+	{
+		return; // one-time: never double-grant
+	}
 	ARCPlayerCharacter* Player = Cast<ARCPlayerCharacter>(OtherActor);
 	if (!Player || !Player->Weapon)
 	{
 		return;
 	}
+	bCollected = true;
+	Sphere->SetGenerateOverlapEvents(false);
+	Sphere->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Player->Weapon->AddReserveAmmo(RoundsGranted);
 	UE_LOG(LogTemp, Log, TEXT("AmmoPickup: +%d rounds collected"), RoundsGranted);
 	Destroy();

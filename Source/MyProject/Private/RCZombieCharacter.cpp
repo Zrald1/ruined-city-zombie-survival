@@ -15,6 +15,8 @@
 #include "RCZombieSpawner.h"
 #include "RCAntiStuckComponent.h"
 #include "RCAmmoPickup.h"
+#include "RCGrenadePickup.h"
+#include "RCGrenadeProjectile.h"
 #include "RCGameAudio.h"
 #include "Perception/AISense_Damage.h"
 #include "Components/CapsuleComponent.h"
@@ -80,6 +82,12 @@ ARCZombieCharacter::ARCZombieCharacter()
 	Move->NavAgentProps.bCanCrouch = false;
 	// PRD wander default (cm/s); ApplyLocomotionSpeed refreshes from balance.
 	Move->MaxWalkSpeed = 110.0f;
+	// Horde chase speeds are 1160 / 1740 cm/s: the stock 2048 cm/s^2
+	// acceleration takes ~0.85 s to reach a wolf's top speed, so give the
+	// horde a snappier ramp and keep RVO off (no group avoidance detours for
+	// 150 bodies -- they must run straight at the player).
+	Move->MaxAcceleration = 4096.0f;
+	Move->bUseRVOAvoidance = false;
 
 	// CharacterMesh profile blocks weapon/visibility traces so shots connect.
 	GetMesh()->SetCollisionProfileName(FName(TEXT("CharacterMesh")));
@@ -144,7 +152,206 @@ void ARCZombieCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 void ARCZombieCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	// Corpse shove from an outer-band blast runs before the visual update so
+	// the collapse pose is computed at the moved body location this frame.
+	UpdateCorpseBlastShove(DeltaSeconds);
 	UpdateImportedZombieVisual(DeltaSeconds);
+	// Endless-horde invariant: once the horde is ALARMED every member chases at
+	// its per-kind chase speed until death. Re-asserted every tick so a brain
+	// state change, a gait switch or any stale ApplyLocomotionSpeed can never
+	// leave a rushing zombie walking at 1.1 m/s. While the alarm is down the
+	// zombie is in the STEALTH phase and keeps the normal FSM speeds, so this
+	// block is skipped (a fail-open read of the alarm keeps the old behaviour
+	// when there is no spawner, e.g. an isolated test map).
+	if (bAlwaysChase && !bDead && IsHordeAlarmRaised())
+	{
+		if (CurrentGait != ERCZombieGait::Chase)
+		{
+			ApplyLocomotionSpeed(ERCZombieGait::Chase);
+		}
+		const float ChaseCm = FMath::Max(1.0f, GetChaseSpeedMps() * 100.0f);
+		if (UCharacterMovementComponent* Move = GetCharacterMovement())
+		{
+			if (!FMath::IsNearlyEqual(Move->MaxWalkSpeed, ChaseCm, 1.0f))
+			{
+				Move->MaxWalkSpeed = ChaseCm;
+			}
+		}
+	}
+}
+
+void ARCZombieCharacter::NotifyBlastIncoming(const FVector& BlastCentre, float BlastRadiusCm, bool bGibEligible)
+{
+	// Called by the grenade BEFORE its ApplyDamage lands, so Die() (which runs
+	// inside that call) can flavour the death as a blast death.
+	bBlastPending = true;
+	bBlastGibEligible = bGibEligible;
+	PendingBlastCentre = BlastCentre;
+	const float Radius = FMath::Max(1.0f, BlastRadiusCm);
+	const float Dist = FVector::Dist(GetActorLocation(), BlastCentre);
+	PendingBlastStrength = FMath::Clamp(1.0f - Dist / Radius, 0.0f, 1.0f);
+}
+
+void ARCZombieCharacter::ClearBlastIncoming()
+{
+	// Survivors (and any non-lethal frame) drop the context so a later,
+	// unrelated death is never mistaken for a blast death.
+	bBlastPending = false;
+	bBlastGibEligible = false;
+	PendingBlastStrength = 0.0f;
+}
+
+void ARCZombieCharacter::UpdateCorpseBlastShove(float DeltaSeconds)
+{
+	if (BlastShoveLeft <= 0.0f)
+	{
+		return;
+	}
+	BlastShoveLeft = FMath::Max(0.0f, BlastShoveLeft - DeltaSeconds);
+	// Decaying slide: full speed on the first frame, easing to a stop. The
+	// corpse's capsule collision is already off at this point, so SetActorLocation
+	// could not sweep -- a manual trace against world geometry is what stops the
+	// body at a wall instead of sliding it through.
+	const float Alpha = FMath::Clamp(BlastShoveLeft / FMath::Max(0.01f, BlastCorpseShoveSeconds), 0.0f, 1.0f);
+	const FVector Step = BlastShoveDir * BlastCorpseShoveCmS * Alpha * DeltaSeconds;
+	if (!Step.IsNearlyZero())
+	{
+		const FVector From = GetActorLocation() + FVector(0.0f, 0.0f, 40.0f);
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(RCZombieCorpseShove), false, this);
+		FHitResult Hit;
+		FVector Target = From + Step;
+		if (GetWorld() && GetWorld()->LineTraceSingleByChannel(Hit, From, Target,
+			ECC_WorldStatic, Params))
+		{
+			// Stop just short of the obstruction.
+			Target = Hit.ImpactPoint - Step.GetSafeNormal() * 40.0f;
+			BlastShoveLeft = 0.0f;
+		}
+		AddActorWorldOffset(FVector(Target.X - From.X, Target.Y - From.Y, 0.0f));
+	}
+	if (BlastShoveLeft <= 0.0f)
+	{
+		BlastShoveDir = FVector::ZeroVector;
+	}
+}
+
+void ARCZombieCharacter::HideBodyForGib()
+{
+	// The blast consumed the body: no intact corpse may be left behind. Every
+	// visual layer (mannequin fallback, poseable layers, skeletal attack/wolf
+	// meshes) goes dark, and the actor stops costing tick + collision.
+	if (USkeletalMeshComponent* Body = GetMesh())
+	{
+		Body->SetVisibility(false);
+		Body->SetHiddenInGame(true);
+		Body->SetComponentTickEnabled(false);
+		Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	}
+	for (UPoseableMeshComponent* Visual : ImportedVisualMeshes)
+	{
+		if (IsValid(Visual))
+		{
+			Visual->SetVisibility(false);
+			Visual->SetHiddenInGame(true);
+			Visual->SetComponentTickEnabled(false);
+		}
+	}
+	for (USkeletalMeshComponent* AttackVisual : ImportedAttackMeshes)
+	{
+		if (IsValid(AttackVisual))
+		{
+			AttackVisual->SetVisibility(false);
+			AttackVisual->SetHiddenInGame(true);
+			AttackVisual->SetComponentTickEnabled(false);
+			AttackVisual->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		}
+	}
+	if (HeadBlocker)
+	{
+		HeadBlocker->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	}
+	// Corpse is a husk from here on: freeze it, but let the actor live a beat so
+	// the pickup drop, kill credit and spawner counts finish settling.
+	bCorpseSettled = true;
+	SetActorEnableCollision(false);
+	SetActorTickEnabled(false);
+}
+
+void ARCZombieCharacter::SpawnGibChunks(const FVector& BlastCentre, float BlastStrength)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	const int32 Count = FMath::RandRange(
+		FMath::Max(1, FMath::Min(GibChunkCountMin, GibChunkCountMax)),
+		FMath::Max(GibChunkCountMin, GibChunkCountMax));
+	// Wolf bodies are lower and smaller: scale chunk size and launch height so
+	// the burst matches the silhouette it came from.
+	const bool bWolf = (ZombieKind == EZombieKind::Wolf);
+	const float BodyScale = bWolf ? 0.72f : 1.0f;
+	// Torso band: the capsule centre sits at the body's middle (humanoid half
+	// height 88, wolf 55), so chunks come from around there, not the feet.
+	const float TorsoLiftCm = bWolf ? 12.0f : 22.0f;
+	const FVector Origin = GetActorLocation() + FVector(0.0f, 0.0f, TorsoLiftCm);
+	const float Strength = FMath::Clamp(BlastStrength, 0.0f, 1.0f);
+
+	const float Speed = FMath::Lerp(GibSpeedMinCmS, GibSpeedMaxCmS, Strength);
+	const float UpKick = FMath::Lerp(GibUpKickMinCmS, GibUpKickMaxCmS, Strength);
+
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	SpawnParams.Owner = nullptr;
+
+	int32 Spawned = 0;
+	for (int32 i = 0; i < Count; ++i)
+	{
+		// ---- Spawn point: random point in a small sphere around the torso ----
+		const FVector Offset = FMath::VRand() * FMath::FRandRange(0.0f, FMath::Max(0.0f, GibScatterRadiusCm));
+		const FVector Loc = Origin + Offset;
+
+		// ---- Irregular chunk scale (never a clean cube) ----
+		const float BaseCm = FMath::FRandRange(6.0f, 15.0f) * BodyScale;
+		FVector Scale(
+			BaseCm * FMath::FRandRange(0.7f, 1.9f),
+			BaseCm * FMath::FRandRange(0.5f, 1.1f),
+			BaseCm * FMath::FRandRange(0.35f, 0.8f));
+		// Engine primitives are 100 cm at scale 1.
+		Scale /= 100.0f;
+
+		// ---- Outward velocity: away from the blast, plus the upward kick ----
+		FVector Outward = (Loc - BlastCentre).GetSafeNormal();
+		if (Outward.IsNearlyZero())
+		{
+			Outward = FMath::VRand();
+		}
+		const FVector Velocity =
+			Outward * Speed * FMath::FRandRange(0.65f, 1.15f)
+			+ FVector::UpVector * UpKick * FMath::FRandRange(0.6f, 1.25f)
+			+ FMath::VRand() * 110.0f;
+
+		const FVector Spin(
+			FMath::FRandRange(-520.0f, 520.0f),
+			FMath::FRandRange(-520.0f, 520.0f),
+			FMath::FRandRange(-520.0f, 520.0f));
+
+		const bool bBone = FMath::FRand() < FMath::Clamp(GibBoneChunkFraction, 0.0f, 1.0f);
+
+		if (ARCGibChunk* Chunk = World->SpawnActor<ARCGibChunk>(
+			ARCGibChunk::StaticClass(), Loc, FMath::VRand().Rotation(), SpawnParams))
+		{
+			Chunk->SetActorScale3D(Scale);
+			Chunk->InitChunk(Velocity, Spin, GibDespawnSeconds, GibSinkSeconds,
+				GibRestitution, GibMaxBounces, bBone);
+			++Spawned;
+		}
+	}
+
+	UE_LOG(LogRC, Display,
+		TEXT("Gib: %s blown apart - %d chunk(s), strength=%.2f, kind=%d, blastDist=%.0fcm"),
+		*GetName(), Spawned, Strength, (int32)ZombieKind,
+		FVector::Dist(GetActorLocation(), BlastCentre));
 }
 
 float ARCZombieCharacter::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent,
@@ -250,84 +457,151 @@ void ARCZombieCharacter::SetKind(EZombieKind NewKind)
 }
 
 bool ARCZombieCharacter::ValidateSpawnLocation(UWorld* World, const FVector& CandidateUE,
-	EZombieKind Kind, FVector& OutValidatedLocation, const FString& LogKey)
+	EZombieKind Kind, FVector& OutValidatedLocation, const FString& LogKey,
+	ERCSpawnReject* OutReject)
 {
-	// Shared by every zombie spawn path (URCZombieSpawner scatter/home spawns and
-	// ARCSpawnDirector defense waves). Two independent gates, both required:
-	//   1. navmesh projection with a sane-delta rule (ProjectPointToNavigation
-	//      returns the CLOSEST navmesh point even for far-off input, so the raw
-	//      point is never trusted and a big jump means the raw point was
-	//      off-nav / inside geometry),
-	//   2. capsule overlap against WorldStatic using the kind's own capsule
-	//      size (the "don't spawn inside rocks" pattern).
+	// Shared by every zombie spawn path (URCZombieSpawner scatter/home spawns,
+	// horde waves and ARCSpawnDirector defense waves). Two required gates:
+	//   1. GROUND: a downward line trace must find a walkable floor directly
+	//      under the candidate (a pure wall face hit is rejected -- a wall is
+	//      vertical, so the capsule would be shoved into it by the sweep and
+	//      the point is not standable), with a small clearance lift, and the
+	//      candidate must not sit on a roof far above the caller's point.
+	//   2. OVERLAP: a capsule sweep/overlap against blocking WorldStatic
+	//      geometry using the kind's own capsule, lifted so the capsule BOTTOM
+	//      rests GroundZ + clearance. The floor plane itself is below the
+	//      capsule, so it never trips the overlap (the old bug: the capsule
+	//      centre was fed in without a floor-relative lift, so the half-height
+	//      overlapped the ground slab and every candidate failed).
+	// Navmesh projection is PREFERRED but NOT REQUIRED: the AI brain already
+	// falls back to direct AddMovementInput steering (swept by
+	// CharacterMovement), so a missing/unbuilt runtime navmesh must not stop
+	// zombies spawning. When a navmesh exists and projects inside the sane
+	// delta, the projection snaps XY onto the walkable surface; Z always comes
+	// from the ground trace.
 	// Nearby candidates are tried in a small ring before giving up.
 	float RadiusCm = 34.0f;
 	float HalfHeightCm = 88.0f;
 	GetKindCapsuleSize(Kind, RadiusCm, HalfHeightCm);
+	// Clearance above the traced floor, and the capsule radius probe height
+	// (the capsule's spherical bottom cap is widest at its centre).
+	const float GroundClearanceCm = 4.0f;
+	const float ProbeUpCm = HalfHeightCm + GroundClearanceCm;
+	const float ProbeDownCm = FMath::Max(HalfHeightCm * 2.0f, 400.0f);
+	// A wall/half-space hit is not a floor: the face normal must point UP.
+	const float MinFloorNormalZ = 0.5f;
 
 	if (!World)
 	{
 		OutValidatedLocation = CandidateUE;
+		if (OutReject)
+		{
+			*OutReject = ERCSpawnReject::Ground;
+		}
 		return false;
 	}
 
 	UNavigationSystemV1* NavSys = UNavigationSystemV1::GetCurrent(World);
 	const FVector Extent(300.0f, 300.0f, 300.0f);
 	// A projection that moves the point farther than this means the raw input
-	// was off-navmesh (inside/behind geometry) -> reject that candidate.
+	// was off-navmesh (inside/behind geometry) -> use the raw point instead.
 	const float MaxNavDeltaCm = 150.0f;
-	// Vertical band for the nav projection: a hit from another storey is a
-	// rejection, not a snap.
-	const float MaxNavDeltaZCm = 200.0f;
 	// Ring of nearby fallbacks, in cm.
 	static const float RingOffsetsCm[] = { 0.0f, 60.0f, 120.0f, 200.0f, 320.0f };
 	const FCollisionShape Shape = FCollisionShape::MakeCapsule(RadiusCm, HalfHeightCm);
+	// First pass keeps the caller's Z band (never spawn on a roof/other
+	// storey); the second pass widens it only as a last resort.
+	bool bSawGroundReject = false;
+	bool bSawOverlapReject = false;
 
-	for (const float RingCm : RingOffsetsCm)
+	for (int32 Pass = 0; Pass < 2; ++Pass)
 	{
-		// Deterministic 8-direction ring so a rejected spot is nudged, not rerolled.
-		const int32 Directions = (RingCm <= 0.0f) ? 1 : 8;
-		for (int32 Dir = 0; Dir < Directions; ++Dir)
+		const float MinFloorZ = CandidateUE.Z - (Pass == 0 ? 250.0f : 900.0f);
+		const float MaxFloorZ = CandidateUE.Z + 250.0f;
+		for (const float RingCm : RingOffsetsCm)
 		{
-			const float Angle = (2.0f * PI * (float)Dir) / (float)Directions;
-			const FVector Offset(FMath::Cos(Angle) * RingCm, FMath::Sin(Angle) * RingCm, 0.0f);
-			FVector Candidate = CandidateUE + Offset;
-
-			// Gate 1: navmesh projection with the sane-delta rule.
-			if (NavSys)
+			// Deterministic 8-direction ring so a rejected spot is nudged, not rerolled.
+			const int32 Directions = (RingCm <= 0.0f) ? 1 : 8;
+			for (int32 Dir = 0; Dir < Directions; ++Dir)
 			{
-				FNavLocation Projected;
-				if (!NavSys->ProjectPointToNavigation(Candidate + FVector(0.0f, 0.0f, 50.0f),
-					Projected, Extent))
-				{
-					continue; // No navmesh within the generous extent: reject.
-				}
-				if (FVector::Dist2D(Projected.Location, Candidate) > MaxNavDeltaCm)
-				{
-					continue; // Projection jumped far: raw point was off-nav.
-				}
-				// A projection from a different storey means the candidate is not
-				// standing where the navmesh is: reject rather than snap floors.
-				if (FMath::Abs(Projected.Location.Z - Candidate.Z) > MaxNavDeltaZCm)
-				{
-					continue;
-				}
-				// Consume XY only: the caller already lifted Candidate above its
-				// traced ground (spawn lift), and the navmesh Z would strip that
-				// lift and sink the capsule into the floor.
-				Candidate = FVector(Projected.Location.X, Projected.Location.Y, Candidate.Z);
-			}
+				const float Angle = (2.0f * PI * (float)Dir) / (float)Directions;
+				const FVector Offset(FMath::Cos(Angle) * RingCm, FMath::Sin(Angle) * RingCm, 0.0f);
+				FVector Probe = CandidateUE + Offset;
 
-			// Gate 2: capsule overlap against blocking world-static geometry.
-			FCollisionQueryParams Params(FName(TEXT("RCZombieSpawnCheck")), false);
-			if (World->OverlapBlockingTestByChannel(Candidate, FQuat::Identity,
-				ECC_WorldStatic, Shape, Params))
-			{
-				continue; // Inside a wall/rock/floor: try the next candidate.
+				// ---- Optional: snap XY onto the navmesh when one exists ----
+				// Preferred, never required: no navmesh (or a projection that
+				// jumps far / comes from another storey) simply keeps the raw XY.
+				if (NavSys)
+				{
+					FNavLocation Projected;
+					if (NavSys->ProjectPointToNavigation(Probe + FVector(0.0f, 0.0f, 50.0f), Projected, Extent))
+					{
+						if (FVector::Dist2D(Projected.Location, Probe) <= MaxNavDeltaCm
+							&& FMath::Abs(Projected.Location.Z - Probe.Z) <= 200.0f)
+						{
+							// XY only: Z always comes from the ground trace below.
+							Probe = FVector(Projected.Location.X, Projected.Location.Y, Probe.Z);
+						}
+					}
+				}
+
+				// ---- Gate 1: ground line trace -> stand the capsule on the floor ----
+				// Trace starts a touch above the capsule-bottom band so a floor
+				// at (or very slightly above) the candidate is still found.
+				const FVector TraceStart = Probe + FVector(0.0f, 0.0f, ProbeUpCm + 50.0f);
+				const FVector TraceEnd = Probe - FVector(0.0f, 0.0f, ProbeDownCm);
+				FCollisionQueryParams TraceParams(FName(TEXT("RCZombieSpawnGround")), false);
+				FHitResult Floor;
+				const bool bHit = World->LineTraceSingleByChannel(Floor, TraceStart, TraceEnd,
+					ECC_WorldStatic, TraceParams);
+				if (!bHit || Floor.ImpactNormal.Z < MinFloorNormalZ)
+				{
+					bSawGroundReject = true;
+					continue; // No floor (or a wall face): not a standable point.
+				}
+				if (Floor.ImpactPoint.Z < MinFloorZ || Floor.ImpactPoint.Z > MaxFloorZ)
+				{
+					bSawGroundReject = true;
+					continue; // Roof / other storey / pit: reject.
+				}
+				// Capsule centre: bottom rests GroundZ + clearance. The capsule
+				// bottom cap is a sphere of RadiusCm centred at
+				// (GroundZ + clearance + RadiusCm); the floor plane is below it,
+				// so the overlap below can never be tripped by the ground.
+				const float GroundZ = Floor.ImpactPoint.Z;
+				const FVector Candidate(Probe.X, Probe.Y, GroundZ + GroundClearanceCm + HalfHeightCm);
+
+				// ---- Gate 2: capsule overlap against blocking world-static ----
+				// The capsule is lifted onto the floor first, so only real
+				// geometry (walls, rocks, props, building interiors) blocks here.
+				FCollisionQueryParams OverlapParams(FName(TEXT("RCZombieSpawnCheck")), false);
+				if (Floor.GetActor())
+				{
+					OverlapParams.AddIgnoredActor(Floor.GetActor());
+				}
+				if (World->OverlapBlockingTestByChannel(Candidate, FQuat::Identity,
+					ECC_WorldStatic, Shape, OverlapParams))
+				{
+					bSawOverlapReject = true;
+					continue; // Inside a wall/rock: try the next candidate.
+				}
+				OutValidatedLocation = Candidate;
+				if (OutReject)
+				{
+					*OutReject = ERCSpawnReject::None;
+				}
+				return true;
 			}
-			OutValidatedLocation = Candidate;
-			return true;
 		}
+	}
+
+	if (OutReject)
+	{
+		// Report the dominant gate: an overlap reject means a floor existed
+		// but the body could not fit (wall/building); pure ground rejects mean
+		// there was nothing standable under the point.
+		*OutReject = (bSawOverlapReject && !bSawGroundReject) ? ERCSpawnReject::Overlap
+			: (bSawGroundReject ? ERCSpawnReject::Ground : ERCSpawnReject::Overlap);
 	}
 
 	// Every candidate failed: the caller must skip this spawn. Logged once per
@@ -354,6 +628,24 @@ URCBalanceData* ARCZombieCharacter::GetBalance() const
 	return URCBalanceData::Get(GetWorld());
 }
 
+bool ARCZombieCharacter::IsHordeAlarmRaised() const
+{
+	// Fail open: no spawner (editor preview / isolated test map) or no alarm
+	// flag available -> treat the horde as already rushing, preserving the
+	// pre-stealth always-chase behaviour.
+	const UWorld* World = GetWorld();
+	if (!World)
+	{
+		return true;
+	}
+	const URCZombieSpawner* Spawner = URCZombieSpawner::Get(World);
+	if (!Spawner)
+	{
+		return true;
+	}
+	return Spawner->IsHordeAlarmed();
+}
+
 float ARCZombieCharacter::GetWanderSpeedMps() const
 {
 	if (URCBalanceData* B = GetBalance())
@@ -374,11 +666,38 @@ float ARCZombieCharacter::GetInvestigateSpeedMps() const
 
 float ARCZombieCharacter::GetChaseSpeedMps() const
 {
-	if (URCBalanceData* B = GetBalance())
+	// Per-kind horde chase speed = player SprintSpeed x kind multiplier
+	// (Walker 1.25, Runner 1.5, Brute 1.75, Wolf 2.25) and it is a hard floor:
+	// the balance value may raise a kind's speed but never undercut it, so no
+	// CSV or data asset can slow the horde below its contract.
+	float Sprint = 5.8f;
+	float Chase = ZombieKind == EZombieKind::Wolf ? 13.05f : 7.25f;
+	float Mult = ZombieKind == EZombieKind::Wolf ? 2.25f : 1.25f;
+	if (const URCBalanceData* B = GetBalance())
 	{
-		return ZombieKind == EZombieKind::Wolf ? B->WolfChaseSpeed : B->ZombieChaseSpeed;
+		Sprint = FMath::Max(0.1f, B->SprintSpeed);
+		switch (ZombieKind)
+		{
+		case EZombieKind::Runner:
+			Chase = B->ZombieChaseSpeedRunner;
+			Mult = B->HordeChaseMultRunner;
+			break;
+		case EZombieKind::Brute:
+			Chase = B->ZombieChaseSpeedBrute;
+			Mult = B->HordeChaseMultBrute;
+			break;
+		case EZombieKind::Wolf:
+			Chase = B->WolfChaseSpeed;
+			Mult = B->HordeChaseMultWolf;
+			break;
+		case EZombieKind::Walker:
+		default:
+			Chase = B->ZombieChaseSpeed;
+			Mult = B->HordeChaseMultWalker;
+			break;
+		}
 	}
-	return ZombieKind == EZombieKind::Wolf ? 12.0f : 3.1f;
+	return FMath::Max(Chase, FMath::Max(0.25f, Mult) * Sprint);
 }
 
 float ARCZombieCharacter::GetAttackRangeM() const
@@ -585,10 +904,25 @@ void ARCZombieCharacter::Die(AController* Killer, AActor* DamageCauser, const FD
 	}
 
 	// Resolve the death impulse BEFORE changing collision (uses hit data).
+	// A pending blast (set by ARCGrenadeProjectile::Explode just before its
+	// ApplyDamage) overrides the hit-derived impulse: the explosion IS the blow.
 	FVector Impulse = FVector::ZeroVector;
 	FVector ImpulsePoint = GetActorLocation();
 	bool bHasImpulse = false;
-	if (DamageEvent.IsOfType(FPointDamageEvent::ClassID))
+	const bool bBlastKill = bBlastPending;
+	const bool bGibThisDeath = bBlastPending && bBlastGibEligible;
+	const FVector BlastCentre = PendingBlastCentre;
+	const float BlastStrength = PendingBlastStrength;
+	if (bBlastKill)
+	{
+		const FVector Away = (GetActorLocation() - BlastCentre).GetSafeNormal();
+		if (!Away.IsNearlyZero())
+		{
+			Impulse = Away * 350.0f * DeathImpulseScale;
+			bHasImpulse = true;
+		}
+	}
+	else if (DamageEvent.IsOfType(FPointDamageEvent::ClassID))
 	{
 		const FPointDamageEvent& PointEvent = static_cast<const FPointDamageEvent&>(DamageEvent);
 		ImpulsePoint = PointEvent.HitInfo.ImpactPoint;
@@ -612,7 +946,26 @@ void ARCZombieCharacter::Die(AController* Killer, AActor* DamageCauser, const FD
 	// blow to pick which way the body tips (backward by default, face-down when
 	// the shot came from behind), plus a deterministic side so no two corpses
 	// crumple identically.
-	if (bHasImpulse)
+	FVector BlastAway = FVector::ZeroVector;
+	if (bBlastKill)
+	{
+		// Outer-band blast kill: the body must fall AWAY from the explosion,
+		// not "backward" relative to its own facing. Turn the corpse so its
+		// forward axis points down-range from the blast, then use the normal
+		// face-down collapse, and slide it out along that direction.
+		BlastAway = GetActorLocation() - BlastCentre;
+		BlastAway.Z = 0.0f;
+		if (!BlastAway.Normalize())
+		{
+			BlastAway = FMath::VRand();
+			BlastAway.Z = 0.0f;
+			BlastAway = BlastAway.GetSafeNormal();
+		}
+		SetActorRotation(BlastAway.Rotation());
+		bCorpseFallsForward = true;
+		CorpseFallSide = FMath::RandBool() ? 1.0f : -1.0f;
+	}
+	else if (bHasImpulse)
 	{
 		const FVector LocalPush = GetActorTransform().InverseTransformVectorNoScale(Impulse);
 		bCorpseFallsForward = LocalPush.X > 0.0f;
@@ -636,7 +989,17 @@ void ARCZombieCharacter::Die(AController* Killer, AActor* DamageCauser, const FD
 	{
 		HeadBlocker->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	}
-	if (bImportedVisualsReady)
+	if (bGibThisDeath)
+	{
+		// ---- Inner-band blast: blow the body apart ----
+		// Poseable meshes cannot ragdoll or be truly dismembered, so the body is
+		// CONSUMED (all visuals hidden, no collapse) and the blast's force is
+		// sold by a burst of physical chunks (ARCZombieCharacter::SpawnGibChunks).
+		bGibbed = true;
+		SpawnGibChunks(BlastCentre, BlastStrength);
+		HideBodyForGib();
+	}
+	else if (bImportedVisualsReady)
 	{
 		DeathVisualTimer = 0.0f;
 		if (bImportedVisualIsWolf && ImportedAttackMeshes.IsValidIndex(0) && IsValid(ImportedAttackMeshes[0]))
@@ -718,20 +1081,46 @@ void ARCZombieCharacter::Die(AController* Killer, AActor* DamageCauser, const FD
 		}
 	}
 
-	// Corpse policy: persist, or clean up after CorpseLifeSpan.
-	if (!bPersistCorpse)
+	// Outer-band blast kill: start the slide away from the explosion (driven in
+	// Tick until it decays to a stop, swept so it halts at walls).
+	if (bBlastKill && !bGibbed && !BlastAway.IsNearlyZero() && BlastCorpseShoveSeconds > 0.0f)
+	{
+		BlastShoveDir = BlastAway;
+		BlastShoveLeft = BlastCorpseShoveSeconds;
+	}
+
+	// Corpse policy: persist, or clean up after CorpseLifeSpan. A gibbed body is
+	// already consumed and only needs a beat for the drop/credit to settle.
+	if (bGibbed)
+	{
+		SetLifeSpan(0.15f);
+	}
+	else if (!bPersistCorpse)
 	{
 		SetLifeSpan(FMath::Max(1.0f, CorpseLifeSpan));
 	}
 
+	// The blast context belongs to this death only.
+	ClearBlastIncoming();
+
 	OnZombieDied.Broadcast(this, Killer, DamageCauser);
 	EmitZombieSound(EZombieSoundKind::Death);
 
-	// Ammo drop: glowing orb at the corpse; player overlap grants a magazine.
+	// Death drop: always one glowing orb at the corpse; one roll per kill picks
+	// WHICH pickup (90% magazine / 10% grenade at GrenadeDropChance = 0.1).
+	// Player overlap grants the reward (see ARCAmmoPickup / ARCGrenadePickup).
 	if (UWorld* World = GetWorld())
 	{
 		const FVector DropLoc = GetActorLocation() + FVector(0.0f, 0.0f, 30.0f);
-		World->SpawnActor<ARCAmmoPickup>(DropLoc, FRotator::ZeroRotator);
+		const bool bGrenadeDrop = FMath::FRand() < FMath::Clamp(GrenadeDropChance, 0.0f, 1.0f);
+		const TCHAR* DropType = bGrenadeDrop ? TEXT("Grenade") : TEXT("Magazine");
+		AActor* Spawned = bGrenadeDrop
+			? static_cast<AActor*>(World->SpawnActor<ARCGrenadePickup>(DropLoc, FRotator::ZeroRotator))
+			: static_cast<AActor*>(World->SpawnActor<ARCAmmoPickup>(DropLoc, FRotator::ZeroRotator));
+		UE_LOG(LogRC, Display,
+			TEXT("ZombieDrop: %s spawned (%s, grenadeChance=%.2f) at %s"),
+			DropType, Spawned ? TEXT("ok") : TEXT("FAILED"), GrenadeDropChance,
+			*DropLoc.ToCompactString());
 	}
 }
 

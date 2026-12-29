@@ -9,6 +9,8 @@
 #include "URCBalanceData.h"
 #include "NavigationSystem.h"
 #include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -49,6 +51,21 @@ void URCZombieBrain::TickBrain(float DeltaTime)
 	{
 		return;
 	}
+	// Endless horde: the pawn flag marks a HORDE MEMBER. A member only rushes
+	// (permanent chase) once the GLOBAL alarm has been raised by the first
+	// zombie that genuinely saw the player; until then it runs the normal FSM
+	// (Wander near home + real sight through the controller). IsHordeAlarmed()
+	// fails open when there is no spawner, so isolated zombies keep the old
+	// always-chase behaviour.
+	if (const ARCZombieCharacter* SelfChar = Cast<ARCZombieCharacter>(BPawn()))
+	{
+		bPermanentChase = SelfChar->bAlwaysChase && SelfChar->IsHordeAlarmRaised();
+	}
+	if (bPermanentChase)
+	{
+		TickPermanentChase(DeltaTime);
+		return;
+	}
 	// Global rule: 8 s of quiet in an alert state sends the zombie home.
 	if ((State == ERCZombieState::Chase || State == ERCZombieState::Attack
 		|| State == ERCZombieState::Investigate)
@@ -68,6 +85,75 @@ void URCZombieBrain::TickBrain(float DeltaTime)
 	case ERCZombieState::Return:		UpdateReturn(DeltaTime);		break;
 	default:							EnterWander();			break;
 	}
+	UpdateStuck(DeltaTime);
+}
+
+void URCZombieBrain::TickPermanentChase(float DeltaTime)
+{
+	// Horde contract: every horde zombie runs at the player from spawn, no
+	// sight/hearing stimulus required, never dropping to Wander/Investigate/
+	// Return and never idling when a path fails.
+	APawn* Pawn = BPawn();
+	if (!Pawn)
+	{
+		return;
+	}
+	// Resolve the player pawn (first player pawn; the horde has a single prey).
+	APawn* Prey = nullptr;
+	if (UWorld* World = BWorld())
+	{
+		if (APlayerController* PC = World->GetFirstPlayerController())
+		{
+			Prey = PC->GetPawn();
+		}
+		if (!Prey)
+		{
+			Prey = UGameplayStatics::GetPlayerPawn(World, 0);
+		}
+	}
+	if (!Prey || Prey == Pawn)
+	{
+		return;
+	}
+	// Keep the target locked even if a stimulus dropped it.
+	if (Target.Get() != Prey)
+	{
+		Target = Prey;
+		bTargetVisibleNow = false;
+	}
+	LastKnownTargetLocation = Prey->GetActorLocation();
+	ResetQuiet();
+	// Force Chase state; EnterChase applies the chase speed + focus + move.
+	if (State != ERCZombieState::Chase)
+	{
+		// Direct assignment + EnterChase: SetState also works but this keeps
+		// the transition cheap (no RequestStop churn on the first tick).
+		State = ERCZombieState::Chase;
+		if (ARCZombieCharacter* SChar = Cast<ARCZombieCharacter>(Pawn))
+		{
+			if (URCAntiStuckComponent* SAS = SChar->AntiStuck)
+			{
+				SAS->SetChasing(true, Prey->GetActorLocation() - Pawn->GetActorLocation());
+			}
+			SChar->ApplyLocomotionSpeed(ERCZombieGait::Chase);
+			if (UCharacterMovementComponent* Move = SChar->GetCharacterMovement())
+			{
+				Move->bOrientRotationToMovement = false;
+			}
+		}
+		ScanTimeLeft = 0.0f;
+		EnterChase(false);
+		OwnerController->NotifyBrainStateChanged(State);
+	}
+	PollTargetVisibility();
+	OwnerController->FaceTowards(LastKnownTargetLocation, DeltaTime, 10.0f);
+	// Chase-speed re-assertion (the character's own Tick does it too; this
+	// keeps the value correct even on the frames the actor is tick-thinned).
+	if (const ARCZombieCharacter* ZC = Cast<ARCZombieCharacter>(Pawn))
+	{
+		OwnerController->ApplyMoveSpeed(ZC->GetChaseSpeedMps());
+	}
+	UpdateChase(DeltaTime);
 	UpdateStuck(DeltaTime);
 }
 

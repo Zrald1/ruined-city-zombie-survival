@@ -130,6 +130,16 @@ void ARCSpawnDirector::SpawnWaveZombie()
 	FVector Validated = FVector::ZeroVector;
 	bool bHaveLocation = false;
 	const float ApproachYawDeg = FMath::FRand() * 360.0f;
+	// WaveLocation is caller-supplied (defend_bridge normally passes the bridge
+	// point, but nothing stops a caller passing the player's own position), so
+	// the same hard player floor as the horde ring is enforced here: a defense
+	// wave may never drop a body within 15 m of the player pawn.
+	const APawn* PlayerPawn = UGameplayStatics::GetPlayerPawn(World, 0);
+	const FVector PlayerLoc = PlayerPawn ? PlayerPawn->GetActorLocation() : FVector::ZeroVector;
+	const float HardMinPlayerDistCm = 1500.0f;
+	// Per-call roof-reject tally (reported in the skip warning and, when a
+	// point IS found, in the success log below).
+	int32 RoofRejects = 0;
 	for (int32 Attempt = 0; Attempt < 8 && !bHaveLocation; ++Attempt)
 	{
 		const float AngleDeg = ApproachYawDeg + Attempt * 45.0f;
@@ -138,18 +148,39 @@ void ARCSpawnDirector::SpawnWaveZombie()
 			: FMath::FRandRange(600.0f, 3200.0f);
 		const FVector Offset = FRotator(0.0f, AngleDeg, 0.0f).Vector() * RadiusCm;
 		const FVector Candidate = WaveLocation + Offset + FVector(0.0f, 0.0f, 200.0f);
-		if (ARCZombieCharacter::ValidateSpawnLocation(World, Candidate, Kind, Validated,
+		if (!ARCZombieCharacter::ValidateSpawnLocation(World, Candidate, Kind, Validated,
 			FString(TEXT("wave"))))
 		{
-			bHaveLocation = true;
-			break;
+			continue;
 		}
+		// Floor on the FINAL validated point (the validator can nudge it).
+		if (PlayerPawn && FVector::Dist2D(Validated, PlayerLoc) < HardMinPlayerDistCm)
+		{
+			continue; // Closer than the player floor for the player's position.
+		}
+		// ---- ROOFTOP GATE (final validated point, after the navmesh nudge) ----
+		// Same hole as the horde wave: ProjectPointToNavigation snaps to the
+		// CLOSEST polygon regardless of connectivity, and the 8 m navmesh
+		// volume covers low rooftops, so a ground candidate near a building can
+		// be nudged up onto a disconnected roof island. Only street level is a
+		// legal defense-wave spawn.
+		{
+			FString RoofWhy;
+			if (!URCZombieSpawner::IsAtGroundLevel(World, Validated, &RoofWhy))
+			{
+				++RoofRejects;
+				URCZombieSpawner::LogGroundReject(World, TEXT("defense"), Validated, RoofWhy);
+				continue;
+			}
+		}
+		bHaveLocation = true;
+		break;
 	}
 	if (!bHaveLocation)
 	{
 		UE_LOG(LogRC, Warning,
-			TEXT("RCSpawnDirector: no validated spawn point for defense wave at %s; zombie skipped."),
-			*WaveLocation.ToString());
+			TEXT("RCSpawnDirector: no validated spawn point for defense wave at %s (roof_rejects=%d); zombie skipped."),
+			*WaveLocation.ToString(), RoofRejects);
 		return;
 	}
 	const FTransform SpawnTm(FRotator(0.0f, ApproachYawDeg + 180.0f, 0.0f), Validated);
@@ -163,6 +194,14 @@ void ARCSpawnDirector::SpawnWaveZombie()
 	UGameplayStatics::FinishSpawningActor(Z, SpawnTm);
 	WaveZombies.Add(Z);
 	++DefenseAlive;
+	if (RoofRejects > 0)
+	{
+		UE_LOG(LogRC, Log,
+			TEXT("RCSpawnDirector: defense wave roof_rejects=%d (candidates cut off a rooftop) before a street-level spawn."),
+			RoofRejects);
+	}
+	// Near-spawn telemetry (same helper/log line as every other spawn path).
+	URCZombieSpawner::LogSpawnProximity(World, TEXT("defense"), Kind, Z->GetActorLocation());
 }
 
 void ARCSpawnDirector::HandleZombieDied(ARCZombieCharacter* Zombie, AController* Killer, AActor* DamageCauser)
